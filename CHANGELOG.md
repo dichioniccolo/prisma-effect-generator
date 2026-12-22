@@ -1,5 +1,18 @@
 # prisma-generator-effect
 
+## 2.3.1
+
+### Patch Changes
+
+- [#53](https://github.com/dichioniccolo/prisma-effect-generator/pull/53) [`b13fcd8`](https://github.com/dichioniccolo/prisma-effect-generator/commit/b13fcd8bf464e36492e60c960b7981088bfdd383) Thanks [@dichioniccolo](https://github.com/dichioniccolo)! - Map more connection failures on MySQL and SQL Server to `PrismaConnectionError`
+  instead of a defect: a connection closed by the server, in raw queries, model
+  operations and transactions, a full connection pool, and an unreachable server.
+
+- [#51](https://github.com/dichioniccolo/prisma-effect-generator/pull/51) [`f2aa0ee`](https://github.com/dichioniccolo/prisma-effect-generator/commit/f2aa0eeb15bcf28214eaccd4272ee754ebfe1247) Thanks [@dichioniccolo](https://github.com/dichioniccolo)! - Map connections closed by a Postgres server to `PrismaConnectionError` instead
+  of a defect, so `Effect.catchTag` and `Effect.retry` see them. This happens when
+  the server restarts or an administrator ends the session, and applies to raw
+  queries, model operations and transactions.
+
 ## 2.3.0
 
 ### Minor Changes
