@@ -1056,11 +1056,7 @@ export interface IPrismaService {
  */
 const $begin = (
   client: BasePrismaClient,
-  options?: {
-    maxWait?: number
-    timeout?: number
-    isolationLevel?: PrismaNamespace.TransactionIsolationLevel
-  }
+  options?: TransactionOptions
 ): EffectType<FlatTransactionClient, PrismaError> =>
   Effect.callback<FlatTransactionClient, PrismaError>((resume) => {
     let commit: () => void
@@ -1100,6 +1096,31 @@ const $begin = (
       resume(Effect.suspend(() => Effect.fail(mapError(error, "$transaction", "Prisma"))))
     })
   })
+
+/**
+ * Runs an effect in a new transaction, in the same fiber: commits when it
+ * succeeds, rolls back when it fails or is interrupted. Prisma merges
+ * `options` with the defaults from the PrismaClient constructor.
+ */
+const runInTransaction = <A, E, R>(
+  client: BasePrismaClient,
+  effect: EffectType<A, E, R>,
+  options?: TransactionOptions
+): EffectType<A, E | PrismaError, Exclude<R, PrismaTransactionClientService>> =>
+  acquireUseReleaseWithErrors(
+    $begin(client, options),
+    (txClient) => effect.pipe(Effect.provideService(PrismaTransactionClientService, txClient)),
+    (txClient, exit) =>
+      Exit.isSuccess(exit)
+        ? Effect.tryPromise({
+            try: () => txClient.$commit(),
+            catch: (error) => mapError(error, "$commit", "Prisma")
+          })
+        : Effect.tryPromise({
+            try: () => txClient.$rollback(),
+            catch: (error) => mapError(error, "$rollback", "Prisma")
+          })
+  )
 
 /**
  * The main Prisma service with all database operations.
@@ -1160,28 +1181,7 @@ const makePrismaService = Effect.gen(function* () {
           }
 
           // Otherwise, start a new transaction
-          return yield* acquireUseReleaseWithErrors(
-            // Acquire: begin a new transaction with default options
-            $begin(client),
-
-            // Use: run the effect with the transaction client injected
-            (txClient) =>
-              effect.pipe(
-                Effect.provideService(PrismaTransactionClientService, txClient)
-              ),
-
-            // Release: commit on success, rollback on failure/interruption
-            (txClient, exit) =>
-              Exit.isSuccess(exit)
-                ? Effect.tryPromise({
-                    try: () => txClient.$commit(),
-                    catch: (error) => mapError(error, "$commit", "Prisma")
-                  })
-                : Effect.tryPromise({
-                    try: () => txClient.$rollback(),
-                    catch: (error) => mapError(error, "$rollback", "Prisma")
-                  })
-          );
+          return yield* runInTransaction(client, effect);
         }),
 
       /**
@@ -1213,29 +1213,7 @@ const makePrismaService = Effect.gen(function* () {
           }
 
           // Otherwise, start a new transaction
-          return yield* acquireUseReleaseWithErrors(
-            // Acquire: begin a new transaction
-            // Prisma merges per-call options with constructor defaults internally
-            $begin(client, options),
-
-            // Use: run the effect with the transaction client injected
-            (txClient) =>
-              effect.pipe(
-                Effect.provideService(PrismaTransactionClientService, txClient)
-              ),
-
-            // Release: commit on success, rollback on failure/interruption
-            (txClient, exit) =>
-              Exit.isSuccess(exit)
-                ? Effect.tryPromise({
-                    try: () => txClient.$commit(),
-                    catch: (error) => mapError(error, "$commit", "Prisma")
-                  })
-                : Effect.tryPromise({
-                    try: () => txClient.$rollback(),
-                    catch: (error) => mapError(error, "$rollback", "Prisma")
-                  })
-          );
+          return yield* runInTransaction(client, effect, options);
         }),
 
       /**
@@ -1267,23 +1245,7 @@ const makePrismaService = Effect.gen(function* () {
        */
       $isolatedTransaction: Effect.fnUntraced(function* (effect) {
           // Always create a fresh transaction
-          return yield* acquireUseReleaseWithErrors(
-            $begin(client),
-            (txClient) =>
-              effect.pipe(
-                Effect.provideService(PrismaTransactionClientService, txClient)
-              ),
-            (txClient, exit) =>
-              Exit.isSuccess(exit)
-                ? Effect.tryPromise({
-                    try: () => txClient.$commit(),
-                    catch: (error) => mapError(error, "$commit", "Prisma")
-                  })
-                : Effect.tryPromise({
-                    try: () => txClient.$rollback(),
-                    catch: (error) => mapError(error, "$rollback", "Prisma")
-                  })
-          );
+          return yield* runInTransaction(client, effect);
         }),
 
       /**
@@ -1315,23 +1277,7 @@ const makePrismaService = Effect.gen(function* () {
        */
       $isolatedTransactionWith: Effect.fnUntraced(function* (effect, options) {
           // Always create a fresh transaction
-          return yield* acquireUseReleaseWithErrors(
-            $begin(client, options),
-            (txClient) =>
-              effect.pipe(
-                Effect.provideService(PrismaTransactionClientService, txClient)
-              ),
-            (txClient, exit) =>
-              Exit.isSuccess(exit)
-                ? Effect.tryPromise({
-                    try: () => txClient.$commit(),
-                    catch: (error) => mapError(error, "$commit", "Prisma")
-                  })
-                : Effect.tryPromise({
-                    try: () => txClient.$rollback(),
-                    catch: (error) => mapError(error, "$rollback", "Prisma")
-                  })
-          );
+          return yield* runInTransaction(client, effect, options);
         }),
       
     $executeRaw: Effect.fnUntraced(function* (args) {
