@@ -636,11 +636,11 @@ const makePrismaService = Effect.gen(function* () {
                 ? Effect.tryPromise({
                     try: () => txClient.$commit(),
                     catch: (error) => mapError(error, "$commit", "Prisma")
-                  }).pipe(Effect.withSpan("txClient.$commit"))
+                  })
                 : Effect.tryPromise({
                     try: () => txClient.$rollback(),
                     catch: (error) => mapError(error, "$rollback", "Prisma")
-                  }).pipe(Effect.withSpan("txClient.$rollback"))
+                  })
           );
         }),
 
@@ -690,11 +690,11 @@ const makePrismaService = Effect.gen(function* () {
                 ? Effect.tryPromise({
                     try: () => txClient.$commit(),
                     catch: (error) => mapError(error, "$commit", "Prisma")
-                  }).pipe(Effect.withSpan("txClient.$rollback"))
+                  })
                 : Effect.tryPromise({
                     try: () => txClient.$rollback(),
                     catch: (error) => mapError(error, "$rollback", "Prisma")
-                  }).pipe(Effect.withSpan("txClient.$rollback"))
+                  })
           );
         }),
 
@@ -738,11 +738,11 @@ const makePrismaService = Effect.gen(function* () {
                 ? Effect.tryPromise({
                     try: () => txClient.$commit(),
                     catch: (error) => mapError(error, "$commit", "Prisma")
-                  }).pipe(Effect.withSpan("txClient.$rollback"))
+                  })
                 : Effect.tryPromise({
                     try: () => txClient.$rollback(),
                     catch: (error) => mapError(error, "$rollback", "Prisma")
-                  }).pipe(Effect.withSpan("txClient.$rollback"))
+                  })
           );
         }),
 
@@ -786,11 +786,11 @@ const makePrismaService = Effect.gen(function* () {
                 ? Effect.tryPromise({
                     try: () => txClient.$commit(),
                     catch: (error) => mapError(error, "$commit", "Prisma")
-                  }).pipe(Effect.withSpan("txClient.$rollback"))
+                  })
                 : Effect.tryPromise({
                     try: () => txClient.$rollback(),
                     catch: (error) => mapError(error, "$rollback", "Prisma")
-                  }).pipe(Effect.withSpan("txClient.$rollback"))
+                  })
           );
         }),
       

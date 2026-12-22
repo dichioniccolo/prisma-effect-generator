@@ -277,6 +277,7 @@ const program = Effect.gen(function* () {
 | `PrismaValueOutOfRangeError` | P2020 | Value out of range |
 | `PrismaConnectionError` | P1001, P1008, P1017, P2024, P2036, P2037 | Database link failed |
 | `PrismaTransactionConflictError` | P2034 | Transaction conflict (retry) |
+| `PrismaTransactionTimeoutError` | P2028 | Transaction exceeded `timeout` or `maxWait`, or was used after it closed |
 
 `PrismaConnectionError` covers a connection pool timeout (P2024) and the driver
 adapter errors for an unreachable server, a socket timeout, a closed

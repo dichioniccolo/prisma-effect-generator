@@ -46,4 +46,45 @@ describe("renderService", () => {
 
     expect(source).not.toContain("AndReturn");
   });
+
+  describe.each([
+    ["built-in errors", Option.none()],
+    [
+      "a custom error module",
+      Option.some(new ErrorImport({ module: "./errors", exportName: "E" })),
+    ],
+  ])("transaction spans with %s", (_, customError) => {
+    const releaseSpans = (enableTelemetry: boolean) => {
+      const source = renderService(models, {
+        clientImportPath: "@prisma/client",
+        customError,
+        enableTelemetry,
+        supportsManyAndReturn: true,
+      });
+      // Each release call paired with the span that follows it, if any.
+      return [
+        ...source.matchAll(
+          /try: \(\) => txClient\.(\$\w+)\(\),\n.*\n\s*\}\)(?:\.pipe\(Effect\.withSpan\("txClient\.(\$\w+)"\)\))?/g,
+        ),
+      ].map(([, call, span]) => [call, span]);
+    };
+
+    it("names each span after the call it wraps", () => {
+      expect(releaseSpans(true)).toEqual(
+        Array.from({ length: 4 }, () => [
+          ["$commit", "$commit"],
+          ["$rollback", "$rollback"],
+        ]).flat(),
+      );
+    });
+
+    it("emits no span without telemetry", () => {
+      expect(releaseSpans(false)).toEqual(
+        Array.from({ length: 4 }, () => [
+          ["$commit", undefined],
+          ["$rollback", undefined],
+        ]).flat(),
+      );
+    });
+  });
 });
