@@ -1,7 +1,8 @@
 import { describe, expect, it } from "@effect/vitest";
 import { PrismaPg } from "@prisma/adapter-pg";
-import { Deferred, Effect, Exit, Fiber, Option } from "effect";
+import { Deferred, Effect, Exit, Fiber, Option, Schedule } from "effect";
 import { inject } from "vitest";
+import { PrismaClient as BasePrismaClient } from "./generated/client/client.js";
 import {
   Prisma,
   PrismaConnectionError,
@@ -128,6 +129,102 @@ it.live("an unreachable server fails with PrismaConnectionError", () =>
     Effect.provide(layer({ url: "postgresql://nobody:none@127.0.0.1:1/none" })),
   ),
 );
+
+// What happens to every open connection when the server restarts.
+describe("a connection closed by the server", () => {
+  // Outside the Effect service, so it never joins the transaction under test.
+  const admin = Effect.acquireRelease(
+    Effect.sync(
+      () =>
+        new BasePrismaClient({
+          adapter: new PrismaPg({
+            connectionString: inject("databaseUrl"),
+            max: 1,
+          }),
+        }),
+    ),
+    (client) => Effect.promise(() => client.$disconnect()),
+  );
+  const terminate = (client: BasePrismaClient, pid: number) =>
+    Effect.promise(
+      () => client.$queryRaw`SELECT pg_terminate_backend(${pid}::int)`,
+    );
+  const backendPid = (prisma: Prisma["Service"]) =>
+    prisma
+      .$queryRawUnsafe<Array<{ pid: number }>>("SELECT pg_backend_pid() AS pid")
+      .pipe(Effect.map((rows) => rows[0]!.pid));
+
+  const expectClosed = (exit: Exit.Exit<unknown, unknown>, code: string) => {
+    const error = Option.getOrUndefined(Exit.findErrorOption(exit));
+    expect(error).toBeInstanceOf(PrismaConnectionError);
+    expect((error as PrismaConnectionError).code).toBe(code);
+  };
+
+  it.live("fails a running raw query, and a retry succeeds", () =>
+    Effect.gen(function* () {
+      const prisma = yield* Prisma;
+      const client = yield* admin;
+      const pid = yield* backendPid(prisma);
+      const query = yield* Effect.forkChild(
+        Effect.exit(prisma.$queryRawUnsafe("SELECT pg_sleep(10)")),
+      );
+      yield* Effect.sleep("100 millis");
+      yield* terminate(client, pid);
+      expectClosed(yield* Fiber.join(query), "P2010");
+      yield* prisma.user.count().pipe(Effect.retry(Schedule.recurs(1)));
+    }).pipe(Effect.scoped, Effect.provide(layer({ max: 1 }))),
+  );
+
+  it.live("fails a running model operation", () =>
+    Effect.gen(function* () {
+      const prisma = yield* Prisma;
+      const client = yield* admin;
+      const pid = yield* backendPid(prisma);
+      // The lock keeps the query waiting until its connection is closed.
+      const exit = yield* Effect.promise(() =>
+        client.$transaction(async (tx) => {
+          await tx.$executeRaw`LOCK TABLE "User" IN ACCESS EXCLUSIVE MODE`;
+          const query = Effect.runPromiseExit(prisma.user.findMany());
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          await tx.$queryRaw`SELECT pg_terminate_backend(${pid}::int)`;
+          return query;
+        }),
+      );
+      expectClosed(exit, "P2039");
+    }).pipe(Effect.scoped, Effect.provide(layer({ max: 1 }))),
+  );
+
+  const steps: Record<
+    string,
+    (prisma: Prisma["Service"]) => Effect.Effect<unknown, unknown>
+  > = {
+    findMany: (prisma) => prisma.user.findMany(),
+    create: (prisma) =>
+      prisma.user.create({ data: { email: unique("closed") } }),
+    $queryRawUnsafe: (prisma) => prisma.$queryRawUnsafe("SELECT 1"),
+    $commit: () => Effect.void,
+  };
+  for (const [operation, run] of Object.entries(steps)) {
+    it.live(`fails ${operation} later in the transaction`, () =>
+      Effect.gen(function* () {
+        const prisma = yield* Prisma;
+        const client = yield* admin;
+        const exit = yield* Effect.exit(
+          prisma.$transaction(
+            Effect.gen(function* () {
+              yield* terminate(client, yield* backendPid(prisma));
+              yield* Effect.sleep("50 millis");
+              yield* run(prisma);
+            }),
+          ),
+        );
+        expectClosed(exit, "P1017");
+        const error = Option.getOrUndefined(Exit.findErrorOption(exit));
+        expect((error as PrismaConnectionError).operation).toBe(operation);
+      }).pipe(Effect.scoped, Effect.provide(layer({ max: 1 }))),
+    );
+  }
+});
 
 describe("transactions", () => {
   it.live("commit on success and roll back on failure", () =>

@@ -192,6 +192,64 @@ describe("connection-level errors", () => {
     }),
   );
 
+  // The tests/postgres suite covers the same errors from a real server.
+  for (const code of ["08006", "57P01", "57P03"]) {
+    const cause = { kind: "postgres", code, severity: "FATAL", message: code };
+
+    it.effect(`Postgres ${code} fails with PrismaConnectionError`, () =>
+      Effect.gen(function* () {
+        const prisma = yield* Prisma;
+        expectConnectionError(
+          yield* Effect.exit(prisma.user.findMany()),
+          "P2039",
+          "findMany",
+        );
+        expectConnectionError(
+          yield* Effect.exit(prisma.$queryRaw(PrismaNamespace.sql`SELECT 1`)),
+          "P2010",
+          "$queryRaw",
+        );
+      }).pipe(Effect.provide(Prisma.layer({ adapter: brokenAdapter(cause) }))),
+    );
+
+    it.effect(`Postgres ${code} at commit fails typed`, () =>
+      Effect.gen(function* () {
+        const prisma = yield* Prisma;
+        const exit = yield* Effect.exit(
+          prisma.$transaction(
+            prisma.$queryRaw(PrismaNamespace.sql`SELECT 1`),
+          ),
+        );
+        expectConnectionError(exit, "P1017", "$commit");
+      }).pipe(
+        Effect.provide(
+          Prisma.layer({ adapter: brokenAdapter(cause, new Set(["commit"])) }),
+        ),
+      ),
+    );
+  }
+
+  it.effect("another Postgres error is still a defect", () =>
+    Effect.gen(function* () {
+      const prisma = yield* Prisma;
+      const exit = yield* Effect.exit(prisma.user.findMany());
+      expect(Option.isNone(Exit.findErrorOption(exit))).toBe(true);
+      expect(Exit.hasDies(exit)).toBe(true);
+    }).pipe(
+      Effect.provide(
+        Prisma.layer({
+          // query_canceled: the connection is still open
+          adapter: brokenAdapter({
+            kind: "postgres",
+            code: "57014",
+            severity: "ERROR",
+            message: "canceling statement",
+          }),
+        }),
+      ),
+    ),
+  );
+
   it.effect("an unmapped adapter error at commit is still a defect", () =>
     Effect.gen(function* () {
       const adapter = brokenAdapter(

@@ -275,12 +275,14 @@ const program = Effect.gen(function* () {
 | `PrismaRelationViolationError` | P2014 | Relation constraint violation |
 | `PrismaRelatedRecordNotFoundError` | P2015, P2018 | Related record not found |
 | `PrismaValueOutOfRangeError` | P2020 | Value out of range |
-| `PrismaConnectionError` | P1001, P1008, P1017, P2024, P2028, P2036, P2037 | Database link failed, or transaction timed out |
+| `PrismaConnectionError` | P1001, P1008, P1017, P2024, P2028, P2036, P2037, and P2010 or P2039 for a closed connection | Database link failed, or transaction timed out |
 | `PrismaTransactionConflictError` | P2034 | Transaction conflict (retry) |
 
 `PrismaConnectionError` covers a connection pool timeout (P2024) and the driver
 adapter errors for an unreachable server, a socket timeout, a closed
-connection and too many connections. It also covers P2036, which an adapter
+connection and too many connections. A Postgres server that shuts down or
+restarts also closes its connections; Prisma reports that as P2039, or P2010
+for a raw query. It also covers P2036, which an adapter
 reports for any error it does not classify, so it is not always transient.
 Raw queries report every adapter error as P2010 and keep the adapter error in
 `error.cause.meta.driverAdapterError`; its `cause.kind` is `GenericJs` for an

@@ -1001,32 +1001,56 @@ const connectionErrorCodeByKind: ReadonlyMap<string, string> = new Map([
 // expired transaction
 const connectionErrorCodes: ReadonlySet<string> = new Set([...connectionErrorCodeByKind.values(), "P2024", "P2028"])
 
-// The kind of a driver adapter error, which keeps it in \`cause.kind\`
-function adapterErrorKind(error: unknown): string | undefined {
-  const kind = (error as { cause?: { kind?: unknown } } | null | undefined)?.cause?.kind
-  return typeof kind === "string" ? kind : undefined
+// Postgres error codes for a connection the server refused or closed, for
+// example because it is restarting: class 08 and 57P01 to 57P05
+const postgresConnectionCode = /^(08|57P)/
+
+// The connection failure a driver adapter error describes, as a Prisma code.
+// Adapters keep the details in \`cause\`.
+function adapterConnectionCode(error: unknown): string | undefined {
+  const cause = (error as { cause?: { kind?: unknown; code?: unknown } } | null | undefined)?.cause
+  if (typeof cause?.kind !== "string") return undefined
+  if (cause.kind === "postgres" && typeof cause.code === "string" && postgresConnectionCode.test(cause.code)) return "P1017"
+  return connectionErrorCodeByKind.get(cause.kind)
 }
 
-function isConnectionError(error: PrismaNamespace.PrismaClientKnownRequestError): boolean {
-  if (connectionErrorCodes.has(error.code)) return true
-  // Raw queries report every driver adapter error as P2010 and keep it in meta
-  const kind = adapterErrorKind(error.meta?.["driverAdapterError"])
-  return error.code === "P2010" && kind !== undefined && connectionErrorCodeByKind.has(kind)
-}
-
-// Driver adapter error kinds a transaction commit can fail with, and the code
-// Prisma reports for each. A serialization conflict often shows up at commit.
-const commitErrorCodeByKind: ReadonlyMap<string, string> = new Map([
-  ...connectionErrorCodeByKind,
-  ["TransactionWriteConflict", "P2034"],
+// What the \`pg\` driver throws when a query reaches a connection that is already
+// closed, as in a transaction. The adapter does not wrap these errors.
+const closedConnectionMessages: ReadonlySet<string> = new Set([
+  "Client has encountered a connection error and is not queryable",
+  "Client was closed and is not queryable",
+  "Connection terminated",
+  "Connection terminated unexpectedly",
 ])
 
+// The Prisma error to report if the database link failed, not the query
+function asConnectionError(error: unknown): PrismaNamespace.PrismaClientKnownRequestError | undefined {
+  if (isPrismaClientKnownRequestError(error)) {
+    if (connectionErrorCodes.has(error.code)) return error
+    // Raw queries report every driver adapter error as P2010, and the others
+    // report those Prisma has no code for as P2039. Both keep it in meta.
+    return (error.code === "P2010" || error.code === "P2039") &&
+      adapterConnectionCode(error.meta?.["driverAdapterError"]) !== undefined
+      ? error
+      : undefined
+  }
+  if (error instanceof Error && closedConnectionMessages.has(error.message)) {
+    return new PrismaClientKnownRequestError(error.message, {
+      code: "P1017",
+      clientVersion: PrismaNamespace.prismaVersion.client,
+      meta: { driverAdapterError: error },
+    })
+  }
+  return undefined
+}
+
 // Prisma rethrows adapter errors from a transaction commit as they are. Turn
-// the ones mapped above into the error Prisma reports everywhere else.
+// connection failures and write conflicts, which often show up at commit, into
+// the error Prisma reports everywhere else.
 function fromDriverAdapterError(error: unknown): unknown {
   if (!(error instanceof Error) || error.name !== "DriverAdapterError") return error
-  const kind = adapterErrorKind(error)
-  const code = kind === undefined ? undefined : commitErrorCodeByKind.get(kind)
+  const kind = (error as { cause?: { kind?: unknown } }).cause?.kind
+  const code = kind === "TransactionWriteConflict" ? "P2034" : adapterConnectionCode(error)
   if (code === undefined) return error
   return new PrismaClientKnownRequestError(error.message, {
     code,
@@ -1110,10 +1134,11 @@ export type PrismaError =
 // Generic mapper for raw operations and fallback
 const mapError = (cause: unknown, operation: string, model: string): PrismaError => {
   const error = fromDriverAdapterError(cause)
+  const connectionError = asConnectionError(error)
+  if (connectionError !== undefined) {
+    return new PrismaConnectionError({ cause: connectionError, operation, model });
+  }
   if (isPrismaClientKnownRequestError(error)) {
-    if (isConnectionError(error)) {
-      return new PrismaConnectionError({ cause: error, operation, model });
-    }
     const knownError = error;
     switch (knownError.code) {
       case "P2000":
@@ -1152,10 +1177,11 @@ const mapError = (cause: unknown, operation: string, model: string): PrismaError
 
 // Create, Upsert
 const mapCreateError = (error: unknown, operation: string, model: string): PrismaCreateError => {
+  const connectionError = asConnectionError(error)
+  if (connectionError !== undefined) {
+    return new PrismaConnectionError({ cause: connectionError, operation, model });
+  }
   if (isPrismaClientKnownRequestError(error)) {
-    if (isConnectionError(error)) {
-      return new PrismaConnectionError({ cause: error, operation, model });
-    }
     const knownError = error;
     switch (knownError.code) {
       case "P2000":
@@ -1187,10 +1213,11 @@ const mapCreateError = (error: unknown, operation: string, model: string): Prism
 
 // Update
 const mapUpdateError = (error: unknown, operation: string, model: string): PrismaUpdateError => {
+  const connectionError = asConnectionError(error)
+  if (connectionError !== undefined) {
+    return new PrismaConnectionError({ cause: connectionError, operation, model });
+  }
   if (isPrismaClientKnownRequestError(error)) {
-    if (isConnectionError(error)) {
-      return new PrismaConnectionError({ cause: error, operation, model });
-    }
     const knownError = error;
     switch (knownError.code) {
       case "P2000":
@@ -1226,10 +1253,11 @@ const mapUpdateError = (error: unknown, operation: string, model: string): Prism
 
 // Delete
 const mapDeleteError = (error: unknown, operation: string, model: string): PrismaDeleteError => {
+  const connectionError = asConnectionError(error)
+  if (connectionError !== undefined) {
+    return new PrismaConnectionError({ cause: connectionError, operation, model });
+  }
   if (isPrismaClientKnownRequestError(error)) {
-    if (isConnectionError(error)) {
-      return new PrismaConnectionError({ cause: error, operation, model });
-    }
     const knownError = error;
     switch (knownError.code) {
       case "P2003":
@@ -1247,10 +1275,11 @@ const mapDeleteError = (error: unknown, operation: string, model: string): Prism
 
 // FindOrThrow
 const mapFindOrThrowError = (error: unknown, operation: string, model: string): PrismaFindOrThrowError => {
+  const connectionError = asConnectionError(error)
+  if (connectionError !== undefined) {
+    return new PrismaConnectionError({ cause: connectionError, operation, model });
+  }
   if (isPrismaClientKnownRequestError(error)) {
-    if (isConnectionError(error)) {
-      return new PrismaConnectionError({ cause: error, operation, model });
-    }
     const knownError = error;
     switch (knownError.code) {
       case "P2025":
@@ -1262,20 +1291,20 @@ const mapFindOrThrowError = (error: unknown, operation: string, model: string): 
 
 // Find
 const mapFindError = (error: unknown, operation: string, model: string): PrismaFindError => {
-  if (isPrismaClientKnownRequestError(error)) {
-    if (isConnectionError(error)) {
-      return new PrismaConnectionError({ cause: error, operation, model });
-    }
+  const connectionError = asConnectionError(error)
+  if (connectionError !== undefined) {
+    return new PrismaConnectionError({ cause: connectionError, operation, model });
   }
   throw error;
 }
 
 // DeleteMany
 const mapDeleteManyError = (error: unknown, operation: string, model: string): PrismaDeleteManyError => {
+  const connectionError = asConnectionError(error)
+  if (connectionError !== undefined) {
+    return new PrismaConnectionError({ cause: connectionError, operation, model });
+  }
   if (isPrismaClientKnownRequestError(error)) {
-    if (isConnectionError(error)) {
-      return new PrismaConnectionError({ cause: error, operation, model });
-    }
     const knownError = error;
     switch (knownError.code) {
       case "P2003":
@@ -1291,10 +1320,11 @@ const mapDeleteManyError = (error: unknown, operation: string, model: string): P
 
 // UpdateMany
 const mapUpdateManyError = (error: unknown, operation: string, model: string): PrismaUpdateManyError => {
+  const connectionError = asConnectionError(error)
+  if (connectionError !== undefined) {
+    return new PrismaConnectionError({ cause: connectionError, operation, model });
+  }
   if (isPrismaClientKnownRequestError(error)) {
-    if (isConnectionError(error)) {
-      return new PrismaConnectionError({ cause: error, operation, model });
-    }
     const knownError = error;
     switch (knownError.code) {
       case "P2000":
