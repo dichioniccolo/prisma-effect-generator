@@ -5,8 +5,8 @@ layers, typed errors and transactions that carry the transactional client
 through `Context`. The generator itself also runs on Effect.
 
 Node (see `.nvmrc`) and pnpm, pinned by `packageManager` in the root and
-in each `tests/*/package.json`; bump them together. Effect v4 (`effect`, `@effect/platform-node`,
-`@effect/vitest`), pinned to the same RC version.
+in each `tests/*/package.json`; bump them together. Effect v4 (`effect`,
+`@effect/platform-node`, `@effect/vitest`), all on the same stable version.
 
 ## Commands
 
@@ -16,8 +16,7 @@ in each `tests/*/package.json`; bump them together. Effect v4 (`effect`, `@effec
 - Full suite: `pnpm test`. Runs the unit tests, then each project under
   `tests/*/` through `prisma generate`, a strict `tsc` of the generated code
   and its own vitest run. Pick suites with `pnpm test --suite <name>`.
-- Release notes: add a changeset (`pnpm changeset`). The repo is in
-  Changesets pre-release mode (`rc`).
+- Release notes: add a changeset (`pnpm changeset`).
 
 ## Layout
 

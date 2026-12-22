@@ -3,7 +3,7 @@ import { Effect, Exit } from "effect";
 import { PrismaLibSql } from "@prisma/adapter-libsql";
 import {
   Prisma,
-  PrismaTransactionTimeoutError,
+  PrismaConnectionError,
 } from "./generated/effect/index.js";
 
 // In memory: these transactions must not lock the database the other test
@@ -36,7 +36,7 @@ describe("expired transactions", () => {
   };
 
   for (const [operation, run] of Object.entries(operations)) {
-    it.effect(`${operation} fails with PrismaTransactionTimeoutError`, () =>
+    it.effect(`${operation} fails with PrismaConnectionError`, () =>
       Effect.gen(function* () {
         const prisma = yield* Prisma;
         const error = yield* Effect.flip(
@@ -45,8 +45,8 @@ describe("expired transactions", () => {
             options,
           ),
         );
-        expect(error).toBeInstanceOf(PrismaTransactionTimeoutError);
-        const timeout = error as PrismaTransactionTimeoutError;
+        expect(error).toBeInstanceOf(PrismaConnectionError);
+        const timeout = error as PrismaConnectionError;
         expect(timeout.operation).toBe(operation);
         expect(timeout.cause.code).toBe("P2028");
       }).pipe(Effect.provide(layer)),

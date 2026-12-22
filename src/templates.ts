@@ -748,7 +748,6 @@ const errorClassNames = [
   "PrismaRelationViolationError",
   "PrismaRelatedRecordNotFoundError",
   "PrismaTransactionConflictError",
-  "PrismaTransactionTimeoutError",
   "PrismaValueTooLongError",
   "PrismaValueOutOfRangeError",
   "PrismaDbConstraintError",
@@ -764,9 +763,10 @@ const errorClassDocs: Partial<Record<ErrorClassName, string>> = {
  * A unique constraint or primary key was violated (P2002).
  */
 `,
-  PrismaTransactionTimeoutError: `/**
- * Prisma's transaction API error (P2028): the transaction outlived its
- * \`timeout\`, could not start within \`maxWait\`, or was used after it closed.
+  PrismaConnectionError: `/**
+ * The database link failed, or Prisma's transaction API did (P2028): the
+ * transaction outlived its \`timeout\`, could not start within \`maxWait\`, or
+ * was used after it closed. Check \`code\` to tell them apart.
  */
 `,
 };
@@ -782,7 +782,7 @@ const generateErrorClass = (name: ErrorClassName): string => {
   index: Schema.optionalKey(Schema.String),
 }`
       : "errorFields";
-  return `${errorClassDocs[name] ?? ""}export class ${name} extends Schema.TaggedError<${name}>()("${name}", ${fields}) {
+  return `${errorClassDocs[name] ?? ""}export class ${name} extends unchecked(Schema.TaggedError<${name}>()("${name}", ${fields})) {
   /** The Prisma error code, e.g. "P2002". */
   get code(): string {
     return this.cause.code
@@ -800,8 +800,8 @@ function generateErrorClasses(
   models: ReadonlyArray<Model>,
   indexes: ReadonlyArray<ConstraintIndex>,
 ): string {
-  return `// Accepts any value at runtime: building an error must never fail, not even
-// with the stand-in causes tests use. The type still asks for a Prisma error.
+  return `// Accepts any value at runtime, like the constructors below. The type still
+// asks for a Prisma error.
 // Encodes to JSON without \`meta\`, which can hold driver errors.
 const KnownRequestError = Schema.declare((_: unknown): _ is PrismaNamespace.PrismaClientKnownRequestError => true, {
   expected: "PrismaClientKnownRequestError",
@@ -825,6 +825,25 @@ const errorFields = {
   operation: Schema.String,
   model: Schema.String,
 }
+
+// Building an error must never fail, so the constructor keeps whatever it is
+// given instead of validating it. Decoding, which passes options, still does.
+const unchecked = <C extends new (...args: any[]) => object>(Base: C): C =>
+  class extends Base {
+    constructor(...args: any[]) {
+      if (args[1] !== undefined) {
+        super(...args)
+      } else {
+        const { cause, message, ...rest } = args[0] ?? {}
+        super({ cause, operation: "", model: "" })
+        Object.assign(this, rest)
+        // Like any Error, keep the message out of the enumerable properties
+        if (message !== undefined) {
+          Object.defineProperty(this, "message", { value: message, configurable: true, writable: true })
+        }
+      }
+    }
+  }
 
 // Fields of each unique constraint and primary key, by database name. Some
 // databases report a violation only by that name.
@@ -913,588 +932,52 @@ export function renderService(
     supportsManyAndReturn,
   );
 
-  // Generate different content based on whether custom error is configured
-  return Option.match(customError, {
-    onSome: (customError) =>
-      generateCustomErrorService(
-        customError,
-        clientImportPath,
-        rawSqlOperations,
-        modelTypeAliases,
-        prismaInterface,
-        modelOperations,
-        enableTelemetry,
-      ),
-    onNone: () =>
-      generateDefaultErrorService(
-        clientImportPath,
-        generateErrorClasses(models, indexes),
-        rawSqlOperations,
-        modelTypeAliases,
-        prismaInterface,
-        modelOperations,
-        enableTelemetry,
-      ),
-  });
+  return generateService(
+    Option.match(customError, {
+      onSome: customErrorHandling,
+      onNone: () => builtInErrorHandling(generateErrorClasses(models, indexes)),
+    }),
+    clientImportPath,
+    rawSqlOperations,
+    modelTypeAliases,
+    prismaInterface,
+    modelOperations,
+    enableTelemetry,
+  );
 }
 
-/**
- * Generate service with custom user-provided error class.
- * All operations use a single error type and a simple mapError function.
- */
-function generateCustomErrorService(
-  customError: ErrorImport,
-  clientImportPath: string,
-  rawSqlOperations: string,
-  modelTypeAliases: string,
-  prismaInterface: string,
-  modelOperations: string,
-  enableTelemetry: boolean,
-): string {
-  return `${header}
-import { Effect, Exit, Layer, Option, Scope, Context } from "effect"
-import type { Effect as EffectType, Error as EffectError, Services as EffectServices, Success as EffectSuccess } from "effect/Effect"
-import { Prisma as PrismaNamespace, PrismaClient as BasePrismaClient } from "${clientImportPath}"
-import { ${customError.exportName}, mapPrismaError } from "${customError.module}"
+/** What differs between the built-in errors and a custom error module. */
+type ErrorHandling = {
+  /** The error type of raw queries and transactions. */
+  readonly errorType: string;
+  /** Names the definitions need from "effect". */
+  readonly effectImports: ReadonlyArray<string>;
+  /** Code placed right after the imports. */
+  readonly prelude: string;
+  /** Error classes and mappers. Must define `mapError`. */
+  readonly definitions: string;
+};
 
-// ============================================================================
-// Type aliases for model operations (performance optimization)
-// These are computed once and reused, reducing TypeScript's type-checking workload
-// ============================================================================
-
-${modelTypeAliases}
-
-// Symbol used to identify intentional rollbacks vs actual errors
-const ROLLBACK = Symbol.for("prisma.effect.rollback")
-
-// Type for the flat transaction client with commit/rollback control
-type FlatTransactionClient = PrismaNamespace.TransactionClient & {
-  $commit: () => Promise<void>
-  $rollback: () => Promise<void>
-}
-
-/** Transaction options for $transaction and $isolatedTransaction */
-type TransactionOptions = {
-  maxWait?: number
-  timeout?: number
-  isolationLevel?: PrismaNamespace.TransactionIsolationLevel
-}
-
-/**
- * Context tag for the Prisma client instance.
- *
- * Use \`PrismaClient.layer()\` or \`PrismaClient.layerEffect()\` to create a layer.
- *
- * @example
- * // Prisma 7 - adapter or accelerateUrl is required
- * const layer = PrismaClient.layer({ adapter: myAdapter })
- *
- * // With transaction options (Prisma uses these as defaults for $transaction)
- * const layer = PrismaClient.layer({
- *   adapter: myAdapter,
- *   transactionOptions: { isolationLevel: "Serializable", timeout: 10000 }
- * })
- */
-export class PrismaClient extends Context.Service<PrismaClient, BasePrismaClient>()("PrismaClient") {
-  /**
-   * Create a PrismaClient layer with the given options.
-   * The client will be automatically disconnected when the layer scope ends.
-   *
-   * Pass options directly - the signature matches PrismaClient's constructor.
-   * Prisma 7: requires either \`adapter\`
-   *
-   * @example
-   * // Prisma 7 with adapter
-   * const layer = PrismaClient.layer({ adapter: myAdapter })
-   * // With transaction options
-   * const layer = PrismaClient.layer({
-   *   adapter: myAdapter,
-   *   transactionOptions: { isolationLevel: "Serializable" }
-   * })
-   */
-  static layer: (
-    ...args: ConstructorParameters<typeof BasePrismaClient>
-  ) => Layer.Layer<PrismaClient, never, never> = (...args) => Layer.effect(
-    PrismaClient,
-    Effect.gen(function* () {
-      const prisma: BasePrismaClient = new BasePrismaClient(...args)
-      yield* Effect.addFinalizer(() => Effect.promise(() => prisma.$disconnect()))
-      return prisma
-    })
-  )
-
-  /**
-   * Create a PrismaClient layer where options are computed via an Effect.
-   * Useful when you need to fetch configuration from environment, config service, or create adapters.
-   * The client will be automatically disconnected when the layer scope ends.
-   *
-   * @example
-   * // Get config from a service
-   * const layer = PrismaClient.layerEffect(
-   *   Effect.gen(function* () {
-   *     const config = yield* ConfigService
-   *     return { adapter: createAdapter(config.databaseUrl) }
-   *   })
-   * )
-   *
-   * // With transaction options
-   * const layer = PrismaClient.layerEffect(
-   *   Effect.gen(function* () {
-   *     return {
-   *       adapter: myAdapter,
-   *       transactionOptions: { isolationLevel: "Serializable" }
-   *     }
-   *   })
-   * )
-   */
-  static layerEffect: <R, E>(
-    optionsEffect: EffectType<ConstructorParameters<typeof BasePrismaClient>[0], E, R>
-  ) => Layer.Layer<PrismaClient, E, Exclude<R, Scope.Scope>> = (optionsEffect) => Layer.effect(
-    PrismaClient,
-    Effect.gen(function* () {
-      const options: ConstructorParameters<typeof BasePrismaClient>[0] = yield* optionsEffect
-      const prisma: BasePrismaClient = new BasePrismaClient(options)
-      yield* Effect.addFinalizer(() => Effect.promise(() => prisma.$disconnect()))
-      return prisma
-    })
-  )
-}
-
-/**
- * Context tag for the transaction client within a transaction scope.
- * This service is only available inside \`$transaction\` calls.
- * Use \`Effect.serviceOption(PrismaTransactionClientService)\` to check if you're in a transaction.
- */
-export class PrismaTransactionClientService extends Context.Service<PrismaTransactionClientService, PrismaNamespace.TransactionClient>()("PrismaTransactionClientService") {}
-
-${generatePrismaReplicasClass()}
-
-// Re-export the custom error type for convenience
-export { ${customError.exportName} }
+/** Errors come from the module set in `errorImportPath`. */
+const customErrorHandling = ({
+  exportName,
+  module,
+}: ErrorImport): ErrorHandling => ({
+  errorType: exportName,
+  effectImports: [],
+  prelude: `import { ${exportName}, mapPrismaError } from "${module}"`,
+  definitions: `// Re-export the custom error type for convenience
+export { ${exportName} }
 
 // Use the user-provided error mapper
-const mapError = mapPrismaError
-
-${generateRoutingHelpers()}
-
-/**
- * Like Effect.acquireUseRelease, but allows the release function to fail.
- * Release errors are surfaced in the error channel instead of becoming defects.
- *
- * Key properties:
- * - The release function is always called, even if use fails
- * - The release function is uninterruptible to ensure cleanup completes
- * - Release errors are surfaced in the error channel, not as defects
- */
-const acquireUseReleaseWithErrors = <A, E, R, A2, E2, R2, X, E3, R3>(
-  acquire: EffectType<A, E, R>,
-  use: (a: A) => EffectType<A2, E2, R2>,
-  release: (a: A, exit: Exit.Exit<A2, E2>) => EffectType<X, E3, R3>
-): EffectType<A2, E | E2 | E3, R | R2 | R3> =>
-  Effect.uninterruptibleMask((restore) =>
-    Effect.flatMap(acquire, (a) =>
-      Effect.flatMap(
-        Effect.exit(restore(use(a))),
-        (exit) =>
-          Effect.flatMap(
-            // Make release uninterruptible to ensure cleanup always completes
-            Effect.exit(release(a, exit)),
-            (releaseExit) => {
-              if (Exit.isFailure(releaseExit)) {
-                // Release failed - surface the release error
-                return releaseExit as any;
-              }
-              // Release succeeded - return the original use result
-              return exit as any;
-            }
-          )
-      )
-    )
-  );
-
-${prismaInterface}
-
-/**
- * Internal helper to begin a callback-free interactive transaction.
- * Returns a transaction client with $commit and $rollback methods.
- * This allows transactions to run in the same fiber as the parent effect.
- */
-const $begin = (
-  client: BasePrismaClient,
-  options?: {
-    maxWait?: number
-    timeout?: number
-    isolationLevel?: PrismaNamespace.TransactionIsolationLevel
-  }
-): EffectType<FlatTransactionClient, ${customError.exportName}> =>
-  Effect.callback<FlatTransactionClient, ${customError.exportName}>((resume) => {
-    let commit: () => void
-    let rollback: () => void
-
-    // Promise that controls when the transaction commits/rolls back
-    const txPromise = new Promise<void>((_res, _rej) => {
-      commit = () => _res(undefined)
-      rollback = () => _rej(ROLLBACK)
-    })
-
-    // Start the transaction - Prisma will wait on txPromise before committing.
-    // Once we have the transaction client, wrap it with commit/rollback methods.
-    const tx = client.$transaction((innerTx) => {
-      const proxy = new Proxy(innerTx, {
-        get(target, prop) {
-          if (prop === "$commit") return () => { commit(); return tx }
-          if (prop === "$rollback") return () => { rollback(); return tx }
-          return target[prop as keyof typeof target]
-        },
-      }) as FlatTransactionClient
-      resume(Effect.succeed(proxy))
-      return txPromise
-    }, options).catch((e) => {
-      // Swallow intentional rollbacks, rethrow actual errors
-      if (e === ROLLBACK) return
-      throw e
-    })
-
-    // Opening the transaction can fail before Prisma calls back (e.g. the
-    // database is down): fail the effect. Later rejections reach the caller
-    // through $commit/$rollback, and resume ignores calls after the first.
-    // Handling tx here also keeps it from becoming an unhandled rejection;
-    // mapError runs inside the effect so an unmapped error becomes a defect
-    // instead of throwing out of this handler.
-    tx.catch((error) => {
-      resume(Effect.suspend(() => Effect.fail(mapError(error, "$transaction", "Prisma"))))
-    })
-  })
-
-/**
- * The main Prisma service with all database operations.
- * Provides type-safe, effectful access to your Prisma models.
- *
- * @example
- * const program = Effect.gen(function* () {
- *   const prisma = yield* Prisma
- *   const user = yield* prisma.user.create({ data: { name: "Alice" } })
- *   return user
- * })
- *
- * // Run with layer
- * Effect.runPromise(program.pipe(Effect.provide(Prisma.layer({ datasourceUrl: "..." }))))
- */
-const makePrismaService = Effect.gen(function* () {
-  const client = yield* PrismaClient;
-
-  let primaryService!: IPrismaService;
-  let replicaService!: IPrismaService;
-
-  const buildService = (pin: PrismaRoutingPin): IPrismaService => ({
-      client,
-      $primary: () => primaryService,
-      $replica: () => replicaService,
-      /**
-       * Execute an effect within a database transaction.
-       * All operations within the effect will be atomic - they either all succeed or all fail.
-       *
-       * This implementation uses a callback-free transaction pattern that keeps the effect
-       * running in the same fiber as the parent, preserving Ref, FiberRef, and Context access.
-       *
-       * Uses default transaction options from PrismaClient constructor.
-       * For custom options, use \`$transactionWith\`.
-       *
-       * @example
-       * const result = yield* prisma.$transaction(
-       *   Effect.gen(function* () {
-       *     const user = yield* prisma.user.create({ data: { name: "Alice" } })
-       *     yield* prisma.post.create({ data: { title: "Hello", authorId: user.id } })
-       *     return user
-       *   })
-       * )
-       */
-      $transaction: ${enableTelemetry ? 'Effect.fn("Prisma.$transaction")' : "Effect.fnUntraced"}(function* (effect) {
-          const currentTx = yield* Effect.serviceOption(PrismaTransactionClientService);
-
-          // If already in a transaction, just run the effect
-          if (Option.isSome(currentTx)) {
-            // have to get this to pass the Exclude type
-            return yield* (effect as EffectType<
-            EffectSuccess<typeof effect>,
-            EffectError<typeof effect>,
-            Exclude<
-              EffectServices<typeof effect>,
-              PrismaTransactionClientService
-            >
-          >);
-          }
-
-          // Otherwise, start a new transaction
-          return yield* acquireUseReleaseWithErrors(
-            // Acquire: begin a new transaction with default options
-            $begin(client),
-
-            // Use: run the effect with the transaction client injected
-            (txClient) =>
-              effect.pipe(
-                Effect.provideService(PrismaTransactionClientService, txClient)
-              ),
-
-            // Release: commit on success, rollback on failure/interruption
-            (txClient, exit) =>
-              Exit.isSuccess(exit)
-                ? Effect.tryPromise({
-                    try: () => txClient.$commit(),
-                    catch: (error) => mapError(error, "$commit", "Prisma")
-                  })${releaseSpan("$commit", enableTelemetry)}
-                : Effect.tryPromise({
-                    try: () => txClient.$rollback(),
-                    catch: (error) => mapError(error, "$rollback", "Prisma")
-                  })${releaseSpan("$rollback", enableTelemetry)}
-          );
-        }),
-
-      /**
-       * Execute an effect within a database transaction with custom options.
-       * All operations within the effect will be atomic - they either all succeed or all fail.
-       *
-       * This implementation uses a callback-free transaction pattern that keeps the effect
-       * running in the same fiber as the parent, preserving Ref, FiberRef, and Context access.
-       *
-       * Options passed here override any defaults set in PrismaClient constructor.
-       *
-       * @example
-       * // Override default isolation level for this transaction
-       * const result = yield* prisma.$transactionWith(
-       *   Effect.gen(function* () {
-       *     const user = yield* prisma.user.create({ data: { name: "Alice" } })
-       *     yield* prisma.post.create({ data: { title: "Hello", authorId: user.id } })
-       *     return user
-       *   }),
-       *   { isolationLevel: "ReadCommitted", timeout: 10000 }
-       * )
-       */
-      $transactionWith: ${enableTelemetry ? 'Effect.fn("Prisma.$transactionWith")' : "Effect.fnUntraced"}(function* (effect, options) {
-          const currentTx = yield* Effect.serviceOption(PrismaTransactionClientService);
-
-          // If already in a transaction, just run the effect
-          if (Option.isSome(currentTx)) {
-            return yield* effect;
-          }
-
-          // Otherwise, start a new transaction
-          return yield* acquireUseReleaseWithErrors(
-            // Acquire: begin a new transaction
-            // Prisma merges per-call options with constructor defaults internally
-            $begin(client, options),
-
-            // Use: run the effect with the transaction client injected
-            (txClient) =>
-              effect.pipe(
-                Effect.provideService(PrismaTransactionClientService, txClient)
-              ),
-
-            // Release: commit on success, rollback on failure/interruption
-            (txClient, exit) =>
-              Exit.isSuccess(exit)
-                ? Effect.tryPromise({
-                    try: () => txClient.$commit(),
-                    catch: (error) => mapError(error, "$commit", "Prisma")
-                  })${releaseSpan("$commit", enableTelemetry)}
-                : Effect.tryPromise({
-                    try: () => txClient.$rollback(),
-                    catch: (error) => mapError(error, "$rollback", "Prisma")
-                  })${releaseSpan("$rollback", enableTelemetry)}
-          );
-        }),
-
-      /**
-       * Execute an effect in a NEW transaction, even if already inside a transaction.
-       * Unlike \`$transaction\`, this always creates a fresh, independent transaction.
-       *
-       * Use this for operations that should NOT be rolled back with the parent:
-       * - Audit logging that must persist even if main operation fails
-       * - Saga pattern where each step has independent commit/rollback
-       * - Background job queuing that should commit immediately
-       *
-       * ⚠️ WARNING: The isolated transaction can commit while the parent rolls back,
-       * or vice versa. Use carefully to avoid data inconsistencies.
-       *
-       * Uses default transaction options from PrismaClient constructor.
-       * For custom options, use \`$isolatedTransactionWith\`.
-       *
-       * @example
-       * yield* prisma.$transaction(
-       *   Effect.gen(function* () {
-       *     // This audit log commits independently - survives parent rollback
-       *     yield* prisma.$isolatedTransaction(
-       *       prisma.auditLog.create({ data: { action: "attempt", userId } })
-       *     )
-       *     // Main operation - if this fails, audit log is still committed
-       *     yield* prisma.user.delete({ where: { id: userId } })
-       *   })
-       * )
-       */
-      $isolatedTransaction: ${enableTelemetry ? 'Effect.fn("Prisma.$isolatedTransaction")' : "Effect.fnUntraced"}(function* (effect) {
-          // Always create a fresh transaction
-          return yield* acquireUseReleaseWithErrors(
-            $begin(client),
-            (txClient) =>
-              effect.pipe(
-                Effect.provideService(PrismaTransactionClientService, txClient)
-              ),
-            (txClient, exit) =>
-              Exit.isSuccess(exit)
-                ? Effect.tryPromise({
-                    try: () => txClient.$commit(),
-                    catch: (error) => mapError(error, "$commit", "Prisma")
-                  })${releaseSpan("$commit", enableTelemetry)}
-                : Effect.tryPromise({
-                    try: () => txClient.$rollback(),
-                    catch: (error) => mapError(error, "$rollback", "Prisma")
-                  })${releaseSpan("$rollback", enableTelemetry)}
-          );
-        }),
-
-      /**
-       * Execute an effect in a NEW transaction with custom options, even if already inside a transaction.
-       * Unlike \`$transaction\`, this always creates a fresh, independent transaction.
-       *
-       * Use this for operations that should NOT be rolled back with the parent:
-       * - Audit logging that must persist even if main operation fails
-       * - Saga pattern where each step has independent commit/rollback
-       * - Background job queuing that should commit immediately
-       *
-       * ⚠️ WARNING: The isolated transaction can commit while the parent rolls back,
-       * or vice versa. Use carefully to avoid data inconsistencies.
-       *
-       * Options passed here override any defaults set in PrismaClient constructor.
-       *
-       * @example
-       * yield* prisma.$transaction(
-       *   Effect.gen(function* () {
-       *     // This audit log commits independently with custom isolation level
-       *     yield* prisma.$isolatedTransactionWith(
-       *       prisma.auditLog.create({ data: { action: "attempt", userId } }),
-       *       { isolationLevel: "Serializable" }
-       *     )
-       *     // Main operation - if this fails, audit log is still committed
-       *     yield* prisma.user.delete({ where: { id: userId } })
-       *   })
-       * )
-       */
-      $isolatedTransactionWith: ${enableTelemetry ? 'Effect.fn("Prisma.$isolatedTransactionWith")' : "Effect.fnUntraced"}(function* (effect, options) {
-          // Always create a fresh transaction
-          return yield* acquireUseReleaseWithErrors(
-            $begin(client, options),
-            (txClient) =>
-              effect.pipe(
-                Effect.provideService(PrismaTransactionClientService, txClient)
-              ),
-            (txClient, exit) =>
-              Exit.isSuccess(exit)
-                ? Effect.tryPromise({
-                    try: () => txClient.$commit(),
-                    catch: (error) => mapError(error, "$commit", "Prisma")
-                  })${releaseSpan("$commit", enableTelemetry)}
-                : Effect.tryPromise({
-                    try: () => txClient.$rollback(),
-                    catch: (error) => mapError(error, "$rollback", "Prisma")
-                  })${releaseSpan("$rollback", enableTelemetry)}
-          );
-        }),
-      ${rawSqlOperations}
-
-      ${modelOperations}
-  });
-
-  primaryService = buildService("primary");
-  replicaService = buildService("replica");
-  return buildService(undefined);
+const mapError = mapPrismaError`,
 });
 
-export class Prisma extends Context.Service<Prisma, IPrismaService>()("Prisma") {
-  /**
-   * Effect that constructs the Prisma service.
-   * Used internally by layer constructors.
-   */
-  static make: EffectType<IPrismaService, never, PrismaClient> = makePrismaService;
-  static Default: Layer.Layer<Prisma, never, PrismaClient> = Layer.effect(Prisma, this.make);
-
-  /**
-   * Create a complete Prisma layer with the given PrismaClient options.
-   * This is the recommended way to create a Prisma layer - it bundles both
-   * PrismaClient and Prisma service together.
-   *
-   * Pass options directly - the signature matches PrismaClient's constructor.
-   * Prisma 7: requires either \`adapter\` or \`accelerateUrl\`
-   *
-   * @example
-   * // Prisma 7 with adapter
-   * const MainLayer = Prisma.layer({ adapter: myAdapter })
-   *
-   * // With transaction options
-   * const MainLayer = Prisma.layer({
-   *   adapter: myAdapter,
-   *   transactionOptions: { isolationLevel: "Serializable" }
-   * })
-   *
-   * // Use it
-   * Effect.runPromise(program.pipe(Effect.provide(MainLayer)))
-   */
-  static layer: (
-    ...args: ConstructorParameters<typeof BasePrismaClient>
-  ) => Layer.Layer<Prisma | PrismaClient, never, never> = (...args) => this.Default.pipe(
-    Layer.provideMerge(PrismaClient.layer(...args))
-  );
-
-  /**
-   * Create a complete Prisma layer where PrismaClient options are computed via an Effect.
-   * This is useful when you need to fetch configuration or create adapters using Effect.
-   *
-   * @example
-   * // Get config from a service
-   * const MainLayer = Prisma.layerEffect(
-   *   Effect.gen(function* () {
-   *     const config = yield* ConfigService
-   *     return { adapter: createAdapter(config.databaseUrl) }
-   *   })
-   * )
-   *
-   * // With transaction options
-   * const MainLayer = Prisma.layerEffect(
-   *   Effect.gen(function* () {
-   *     return {
-   *       adapter: myAdapter,
-   *       transactionOptions: { isolationLevel: "Serializable" }
-   *     }
-   *   })
-   * )
-   */
-  static layerEffect: <R, E>(
-    optionsEffect: EffectType<ConstructorParameters<typeof BasePrismaClient>[0], E, R>
-  ) => Layer.Layer<Prisma | PrismaClient, E, Exclude<R, Scope.Scope>> = (optionsEffect) => this.Default.pipe(
-    Layer.provideMerge(PrismaClient.layerEffect(optionsEffect))
-  );
-}
-
-`;
-}
-
-/**
- * Generate service with default tagged error classes.
- * Operations have per-operation error types for fine-grained error handling.
- */
-function generateDefaultErrorService(
-  clientImportPath: string,
-  errorClasses: string,
-  rawSqlOperations: string,
-  modelTypeAliases: string,
-  prismaInterface: string,
-  modelOperations: string,
-  enableTelemetry: boolean,
-): string {
-  return `${header}
-import { Effect, Exit, Layer, Option, Schema, SchemaTransformation, Scope, Context } from "effect"
-import type { Effect as EffectType, Error as EffectError, Services as EffectServices, Success as EffectSuccess } from "effect/Effect"
-import { Prisma as PrismaNamespace, PrismaClient as BasePrismaClient } from "${clientImportPath}"
-
+/** Built-in tagged errors, with a narrower error type for each operation. */
+const builtInErrorHandling = (errorClasses: string): ErrorHandling => ({
+  errorType: "PrismaError",
+  effectImports: ["Schema", "SchemaTransformation"],
+  prelude: `
 // Create local reference to error class for proper type narrowing
 const PrismaClientKnownRequestError = PrismaNamespace.PrismaClientKnownRequestError
 
@@ -1514,8 +997,9 @@ const connectionErrorCodeByKind: ReadonlyMap<string, string> = new Map([
   ["GenericJs", "P2036"],
   ["TooManyConnections", "P2037"],
 ])
-// P2024 is a connection pool timeout
-const connectionErrorCodes: ReadonlySet<string> = new Set([...connectionErrorCodeByKind.values(), "P2024"])
+// P2024 is a connection pool timeout, P2028 a transaction API error such as an
+// expired transaction
+const connectionErrorCodes: ReadonlySet<string> = new Set([...connectionErrorCodeByKind.values(), "P2024", "P2028"])
 
 // The kind of a driver adapter error, which keeps it in \`cause.kind\`
 function adapterErrorKind(error: unknown): string | undefined {
@@ -1549,122 +1033,8 @@ function fromDriverAdapterError(error: unknown): unknown {
     clientVersion: PrismaNamespace.prismaVersion.client,
     meta: { driverAdapterError: error },
   })
-}
-
-// ============================================================================
-// Type aliases for model operations (performance optimization)
-// These are computed once and reused, reducing TypeScript's type-checking workload
-// ============================================================================
-
-${modelTypeAliases}
-
-// Symbol used to identify intentional rollbacks vs actual errors
-const ROLLBACK = Symbol.for("prisma.effect.rollback")
-
-// Type for the flat transaction client with commit/rollback control
-type FlatTransactionClient = PrismaNamespace.TransactionClient & {
-  $commit: () => Promise<void>
-  $rollback: () => Promise<void>
-}
-
-/** Transaction options for $transaction and $isolatedTransaction */
-type TransactionOptions = {
-  maxWait?: number
-  timeout?: number
-  isolationLevel?: PrismaNamespace.TransactionIsolationLevel
-}
-
-/**
- * Context tag for the Prisma client instance.
- *
- * Use \`PrismaClient.layer()\` or \`PrismaClient.layerEffect()\` to create a layer.
- *
- * @example
- * // Prisma 7 - adapter or accelerateUrl is required
- * const layer = PrismaClient.layer({ adapter: myAdapter })
- *
- * // With transaction options (Prisma uses these as defaults for $transaction)
- * const layer = PrismaClient.layer({
- *   adapter: myAdapter,
- *   transactionOptions: { isolationLevel: "Serializable", timeout: 10000 }
- * })
- */
-export class PrismaClient extends Context.Service<PrismaClient, BasePrismaClient>()("PrismaClient") {
-  /**
-   * Create a PrismaClient layer with the given options.
-   * The client will be automatically disconnected when the layer scope ends.
-   *
-   * Pass options directly - the signature matches PrismaClient's constructor.
-   * Prisma 7: requires either \`adapter\` or \`accelerateUrl\`
-   *
-   * @example
-   * // Prisma 7 with adapter
-   * const layer = PrismaClient.layer({ adapter: myAdapter })
-   *
-   * // With transaction options
-   * const layer = PrismaClient.layer({
-   *   adapter: myAdapter,
-   *   transactionOptions: { isolationLevel: "Serializable" }
-   * })
-   */
-  static layer: (
-    ...args: ConstructorParameters<typeof BasePrismaClient>
-  ) => Layer.Layer<PrismaClient, never, never> = (...args) => Layer.effect(
-    PrismaClient,
-    Effect.gen(function* () {
-      const prisma: BasePrismaClient = new BasePrismaClient(...args)
-      yield* Effect.addFinalizer(() => Effect.promise(() => prisma.$disconnect()))
-      return prisma
-    })
-  )
-
-  /**
-   * Create a PrismaClient layer where options are computed via an Effect.
-   * Useful when you need to fetch configuration from environment, config service, or create adapters.
-   * The client will be automatically disconnected when the layer scope ends.
-   *
-   * @example
-   * // Get config from a service
-   * const layer = PrismaClient.layerEffect(
-   *   Effect.gen(function* () {
-   *     const config = yield* ConfigService
-   *     return { adapter: createAdapter(config.databaseUrl) }
-   *   })
-   * )
-   *
-   * // With transaction options
-   * const layer = PrismaClient.layerEffect(
-   *   Effect.gen(function* () {
-   *     return {
-   *       adapter: myAdapter,
-   *       transactionOptions: { isolationLevel: "Serializable" }
-   *     }
-   *   })
-   * )
-   */
-  static layerEffect: <R, E>(
-    optionsEffect: EffectType<ConstructorParameters<typeof BasePrismaClient>[0], E, R>
-  ) => Layer.Layer<PrismaClient, E, Exclude<R, Scope.Scope>> = (optionsEffect) => Layer.effect(
-    PrismaClient,
-    Effect.gen(function* () {
-      const options: ConstructorParameters<typeof BasePrismaClient>[0] = yield* optionsEffect
-      const prisma: BasePrismaClient = new BasePrismaClient(options)
-      yield* Effect.addFinalizer(() => Effect.promise(() => prisma.$disconnect()))
-      return prisma
-    })
-  )
-}
-
-/**
- * Context tag for the transaction client within a transaction scope.
- * This service is only available inside \`$transaction\` calls.
- * Use \`Effect.serviceOption(PrismaTransactionClientService)\` to check if you're in a transaction.
- */
-export class PrismaTransactionClientService extends Context.Service<PrismaTransactionClientService, PrismaNamespace.TransactionClient>()("PrismaTransactionClientService") {}
-
-${generatePrismaReplicasClass()}
-
-${errorClasses}
+}`,
+  definitions: `${errorClasses}
 
 export type PrismaCreateError =
   | PrismaValueTooLongError
@@ -1676,7 +1046,6 @@ export type PrismaCreateError =
   | PrismaRelatedRecordNotFoundError
   | PrismaValueOutOfRangeError
   | PrismaConnectionError
-  | PrismaTransactionTimeoutError
   | PrismaTransactionConflictError
 
 export type PrismaUpdateError =
@@ -1690,7 +1059,6 @@ export type PrismaUpdateError =
   | PrismaRelatedRecordNotFoundError
   | PrismaValueOutOfRangeError
   | PrismaConnectionError
-  | PrismaTransactionTimeoutError
   | PrismaRecordNotFoundError
   | PrismaTransactionConflictError
 
@@ -1698,24 +1066,20 @@ export type PrismaDeleteError =
   | PrismaForeignKeyConstraintError
   | PrismaRelationViolationError
   | PrismaConnectionError
-  | PrismaTransactionTimeoutError
   | PrismaRecordNotFoundError
   | PrismaTransactionConflictError
 
 export type PrismaFindOrThrowError =
   | PrismaConnectionError
-  | PrismaTransactionTimeoutError
   | PrismaRecordNotFoundError
 
 export type PrismaFindError =
   | PrismaConnectionError
-  | PrismaTransactionTimeoutError
 
 export type PrismaDeleteManyError =
   | PrismaForeignKeyConstraintError
   | PrismaRelationViolationError
   | PrismaConnectionError
-  | PrismaTransactionTimeoutError
   | PrismaTransactionConflictError
 
 export type PrismaUpdateManyError =
@@ -1727,7 +1091,6 @@ export type PrismaUpdateManyError =
   | PrismaMissingRequiredValueError
   | PrismaValueOutOfRangeError
   | PrismaConnectionError
-  | PrismaTransactionTimeoutError
   | PrismaTransactionConflictError
 
 export type PrismaError =
@@ -1741,7 +1104,6 @@ export type PrismaError =
   | PrismaRelatedRecordNotFoundError
   | PrismaValueOutOfRangeError
   | PrismaConnectionError
-  | PrismaTransactionTimeoutError
   | PrismaRecordNotFoundError
   | PrismaTransactionConflictError
 
@@ -1751,9 +1113,6 @@ const mapError = (cause: unknown, operation: string, model: string): PrismaError
   if (isPrismaClientKnownRequestError(error)) {
     if (isConnectionError(error)) {
       return new PrismaConnectionError({ cause: error, operation, model });
-    }
-    if (error.code === "P2028") {
-      return new PrismaTransactionTimeoutError({ cause: error, operation, model });
     }
     const knownError = error;
     switch (knownError.code) {
@@ -1797,9 +1156,6 @@ const mapCreateError = (error: unknown, operation: string, model: string): Prism
     if (isConnectionError(error)) {
       return new PrismaConnectionError({ cause: error, operation, model });
     }
-    if (error.code === "P2028") {
-      return new PrismaTransactionTimeoutError({ cause: error, operation, model });
-    }
     const knownError = error;
     switch (knownError.code) {
       case "P2000":
@@ -1834,9 +1190,6 @@ const mapUpdateError = (error: unknown, operation: string, model: string): Prism
   if (isPrismaClientKnownRequestError(error)) {
     if (isConnectionError(error)) {
       return new PrismaConnectionError({ cause: error, operation, model });
-    }
-    if (error.code === "P2028") {
-      return new PrismaTransactionTimeoutError({ cause: error, operation, model });
     }
     const knownError = error;
     switch (knownError.code) {
@@ -1877,9 +1230,6 @@ const mapDeleteError = (error: unknown, operation: string, model: string): Prism
     if (isConnectionError(error)) {
       return new PrismaConnectionError({ cause: error, operation, model });
     }
-    if (error.code === "P2028") {
-      return new PrismaTransactionTimeoutError({ cause: error, operation, model });
-    }
     const knownError = error;
     switch (knownError.code) {
       case "P2003":
@@ -1901,9 +1251,6 @@ const mapFindOrThrowError = (error: unknown, operation: string, model: string): 
     if (isConnectionError(error)) {
       return new PrismaConnectionError({ cause: error, operation, model });
     }
-    if (error.code === "P2028") {
-      return new PrismaTransactionTimeoutError({ cause: error, operation, model });
-    }
     const knownError = error;
     switch (knownError.code) {
       case "P2025":
@@ -1919,9 +1266,6 @@ const mapFindError = (error: unknown, operation: string, model: string): PrismaF
     if (isConnectionError(error)) {
       return new PrismaConnectionError({ cause: error, operation, model });
     }
-    if (error.code === "P2028") {
-      return new PrismaTransactionTimeoutError({ cause: error, operation, model });
-    }
   }
   throw error;
 }
@@ -1931,9 +1275,6 @@ const mapDeleteManyError = (error: unknown, operation: string, model: string): P
   if (isPrismaClientKnownRequestError(error)) {
     if (isConnectionError(error)) {
       return new PrismaConnectionError({ cause: error, operation, model });
-    }
-    if (error.code === "P2028") {
-      return new PrismaTransactionTimeoutError({ cause: error, operation, model });
     }
     const knownError = error;
     switch (knownError.code) {
@@ -1953,9 +1294,6 @@ const mapUpdateManyError = (error: unknown, operation: string, model: string): P
   if (isPrismaClientKnownRequestError(error)) {
     if (isConnectionError(error)) {
       return new PrismaConnectionError({ cause: error, operation, model });
-    }
-    if (error.code === "P2028") {
-      return new PrismaTransactionTimeoutError({ cause: error, operation, model });
     }
     const knownError = error;
     switch (knownError.code) {
@@ -1981,7 +1319,139 @@ const mapUpdateManyError = (error: unknown, operation: string, model: string): P
     }
   }
   throw error;
+}`,
+});
+
+/** Renders the service module around the given error handling. */
+function generateService(
+  errors: ErrorHandling,
+  clientImportPath: string,
+  rawSqlOperations: string,
+  modelTypeAliases: string,
+  prismaInterface: string,
+  modelOperations: string,
+  enableTelemetry: boolean,
+): string {
+  return `${header}
+import { ${["Effect", "Exit", "Layer", "Option", ...errors.effectImports, "Scope", "Context"].join(", ")} } from "effect"
+import type { Effect as EffectType, Error as EffectError, Services as EffectServices, Success as EffectSuccess } from "effect/Effect"
+import { Prisma as PrismaNamespace, PrismaClient as BasePrismaClient } from "${clientImportPath}"
+${errors.prelude}
+
+// ============================================================================
+// Type aliases for model operations (performance optimization)
+// These are computed once and reused, reducing TypeScript's type-checking workload
+// ============================================================================
+
+${modelTypeAliases}
+
+// Symbol used to identify intentional rollbacks vs actual errors
+const ROLLBACK = Symbol.for("prisma.effect.rollback")
+
+// Type for the flat transaction client with commit/rollback control
+type FlatTransactionClient = PrismaNamespace.TransactionClient & {
+  $commit: () => Promise<void>
+  $rollback: () => Promise<void>
 }
+
+/** Transaction options for $transaction and $isolatedTransaction */
+type TransactionOptions = {
+  maxWait?: number
+  timeout?: number
+  isolationLevel?: PrismaNamespace.TransactionIsolationLevel
+}
+
+/**
+ * Context tag for the Prisma client instance.
+ *
+ * Use \`PrismaClient.layer()\` or \`PrismaClient.layerEffect()\` to create a layer.
+ *
+ * @example
+ * // Prisma 7 - adapter or accelerateUrl is required
+ * const layer = PrismaClient.layer({ adapter: myAdapter })
+ *
+ * // With transaction options (Prisma uses these as defaults for $transaction)
+ * const layer = PrismaClient.layer({
+ *   adapter: myAdapter,
+ *   transactionOptions: { isolationLevel: "Serializable", timeout: 10000 }
+ * })
+ */
+export class PrismaClient extends Context.Service<PrismaClient, BasePrismaClient>()("PrismaClient") {
+  /**
+   * Create a PrismaClient layer with the given options.
+   * The client will be automatically disconnected when the layer scope ends.
+   *
+   * Pass options directly - the signature matches PrismaClient's constructor.
+   * Prisma 7: requires either \`adapter\` or \`accelerateUrl\`
+   *
+   * @example
+   * // Prisma 7 with adapter
+   * const layer = PrismaClient.layer({ adapter: myAdapter })
+   *
+   * // With transaction options
+   * const layer = PrismaClient.layer({
+   *   adapter: myAdapter,
+   *   transactionOptions: { isolationLevel: "Serializable" }
+   * })
+   */
+  static layer: (
+    ...args: ConstructorParameters<typeof BasePrismaClient>
+  ) => Layer.Layer<PrismaClient, never, never> = (...args) => Layer.effect(
+    PrismaClient,
+    Effect.gen(function* () {
+      const prisma: BasePrismaClient = new BasePrismaClient(...args)
+      yield* Effect.addFinalizer(() => Effect.promise(() => prisma.$disconnect()))
+      return prisma
+    })
+  )
+
+  /**
+   * Create a PrismaClient layer where options are computed via an Effect.
+   * Useful when you need to fetch configuration from environment, config service, or create adapters.
+   * The client will be automatically disconnected when the layer scope ends.
+   *
+   * @example
+   * // Get config from a service
+   * const layer = PrismaClient.layerEffect(
+   *   Effect.gen(function* () {
+   *     const config = yield* ConfigService
+   *     return { adapter: createAdapter(config.databaseUrl) }
+   *   })
+   * )
+   *
+   * // With transaction options
+   * const layer = PrismaClient.layerEffect(
+   *   Effect.gen(function* () {
+   *     return {
+   *       adapter: myAdapter,
+   *       transactionOptions: { isolationLevel: "Serializable" }
+   *     }
+   *   })
+   * )
+   */
+  static layerEffect: <R, E>(
+    optionsEffect: EffectType<ConstructorParameters<typeof BasePrismaClient>[0], E, R>
+  ) => Layer.Layer<PrismaClient, E, Exclude<R, Scope.Scope>> = (optionsEffect) => Layer.effect(
+    PrismaClient,
+    Effect.gen(function* () {
+      const options: ConstructorParameters<typeof BasePrismaClient>[0] = yield* optionsEffect
+      const prisma: BasePrismaClient = new BasePrismaClient(options)
+      yield* Effect.addFinalizer(() => Effect.promise(() => prisma.$disconnect()))
+      return prisma
+    })
+  )
+}
+
+/**
+ * Context tag for the transaction client within a transaction scope.
+ * This service is only available inside \`$transaction\` calls.
+ * Use \`Effect.serviceOption(PrismaTransactionClientService)\` to check if you're in a transaction.
+ */
+export class PrismaTransactionClientService extends Context.Service<PrismaTransactionClientService, PrismaNamespace.TransactionClient>()("PrismaTransactionClientService") {}
+
+${generatePrismaReplicasClass()}
+
+${errors.definitions}
 
 ${generateRoutingHelpers()}
 
@@ -2029,13 +1499,9 @@ ${prismaInterface}
  */
 const $begin = (
   client: BasePrismaClient,
-  options?: {
-    maxWait?: number
-    timeout?: number
-    isolationLevel?: PrismaNamespace.TransactionIsolationLevel
-  }
-): EffectType<FlatTransactionClient, PrismaError> =>
-  Effect.callback<FlatTransactionClient, PrismaError>((resume) => {
+  options?: TransactionOptions
+): EffectType<FlatTransactionClient, ${errors.errorType}> =>
+  Effect.callback<FlatTransactionClient, ${errors.errorType}>((resume) => {
     let commit: () => void
     let rollback: () => void
 
@@ -2073,6 +1539,31 @@ const $begin = (
       resume(Effect.suspend(() => Effect.fail(mapError(error, "$transaction", "Prisma"))))
     })
   })
+
+/**
+ * Runs an effect in a new transaction, in the same fiber: commits when it
+ * succeeds, rolls back when it fails or is interrupted. Prisma merges
+ * \`options\` with the defaults from the PrismaClient constructor.
+ */
+const runInTransaction = <A, E, R>(
+  client: BasePrismaClient,
+  effect: EffectType<A, E, R>,
+  options?: TransactionOptions
+): EffectType<A, E | ${errors.errorType}, Exclude<R, PrismaTransactionClientService>> =>
+  acquireUseReleaseWithErrors(
+    $begin(client, options),
+    (txClient) => effect.pipe(Effect.provideService(PrismaTransactionClientService, txClient)),
+    (txClient, exit) =>
+      Exit.isSuccess(exit)
+        ? Effect.tryPromise({
+            try: () => txClient.$commit(),
+            catch: (error) => mapError(error, "$commit", "Prisma")
+          })${releaseSpan("$commit", enableTelemetry)}
+        : Effect.tryPromise({
+            try: () => txClient.$rollback(),
+            catch: (error) => mapError(error, "$rollback", "Prisma")
+          })${releaseSpan("$rollback", enableTelemetry)}
+  )
 
 /**
  * The main Prisma service with all database operations.
@@ -2133,28 +1624,7 @@ const makePrismaService = Effect.gen(function* () {
           }
 
           // Otherwise, start a new transaction
-          return yield* acquireUseReleaseWithErrors(
-            // Acquire: begin a new transaction with default options
-            $begin(client),
-
-            // Use: run the effect with the transaction client injected
-            (txClient) =>
-              effect.pipe(
-                Effect.provideService(PrismaTransactionClientService, txClient)
-              ),
-
-            // Release: commit on success, rollback on failure/interruption
-            (txClient, exit) =>
-              Exit.isSuccess(exit)
-                ? Effect.tryPromise({
-                    try: () => txClient.$commit(),
-                    catch: (error) => mapError(error, "$commit", "Prisma")
-                  })${releaseSpan("$commit", enableTelemetry)}
-                : Effect.tryPromise({
-                    try: () => txClient.$rollback(),
-                    catch: (error) => mapError(error, "$rollback", "Prisma")
-                  })${releaseSpan("$rollback", enableTelemetry)}
-          );
+          return yield* runInTransaction(client, effect);
         }),
 
       /**
@@ -2186,29 +1656,7 @@ const makePrismaService = Effect.gen(function* () {
           }
 
           // Otherwise, start a new transaction
-          return yield* acquireUseReleaseWithErrors(
-            // Acquire: begin a new transaction
-            // Prisma merges per-call options with constructor defaults internally
-            $begin(client, options),
-
-            // Use: run the effect with the transaction client injected
-            (txClient) =>
-              effect.pipe(
-                Effect.provideService(PrismaTransactionClientService, txClient)
-              ),
-
-            // Release: commit on success, rollback on failure/interruption
-            (txClient, exit) =>
-              Exit.isSuccess(exit)
-                ? Effect.tryPromise({
-                    try: () => txClient.$commit(),
-                    catch: (error) => mapError(error, "$commit", "Prisma")
-                  })${releaseSpan("$commit", enableTelemetry)}
-                : Effect.tryPromise({
-                    try: () => txClient.$rollback(),
-                    catch: (error) => mapError(error, "$rollback", "Prisma")
-                  })${releaseSpan("$rollback", enableTelemetry)}
-          );
+          return yield* runInTransaction(client, effect, options);
         }),
 
       /**
@@ -2240,23 +1688,7 @@ const makePrismaService = Effect.gen(function* () {
        */
       $isolatedTransaction: ${enableTelemetry ? 'Effect.fn("Prisma.$isolatedTransaction")' : "Effect.fnUntraced"}(function* (effect) {
           // Always create a fresh transaction
-          return yield* acquireUseReleaseWithErrors(
-            $begin(client),
-            (txClient) =>
-              effect.pipe(
-                Effect.provideService(PrismaTransactionClientService, txClient)
-              ),
-            (txClient, exit) =>
-              Exit.isSuccess(exit)
-                ? Effect.tryPromise({
-                    try: () => txClient.$commit(),
-                    catch: (error) => mapError(error, "$commit", "Prisma")
-                  })${releaseSpan("$commit", enableTelemetry)}
-                : Effect.tryPromise({
-                    try: () => txClient.$rollback(),
-                    catch: (error) => mapError(error, "$rollback", "Prisma")
-                  })${releaseSpan("$rollback", enableTelemetry)}
-          );
+          return yield* runInTransaction(client, effect);
         }),
 
       /**
@@ -2288,23 +1720,7 @@ const makePrismaService = Effect.gen(function* () {
        */
       $isolatedTransactionWith: ${enableTelemetry ? 'Effect.fn("Prisma.$isolatedTransactionWith")' : "Effect.fnUntraced"}(function* (effect, options) {
           // Always create a fresh transaction
-          return yield* acquireUseReleaseWithErrors(
-            $begin(client, options),
-            (txClient) =>
-              effect.pipe(
-                Effect.provideService(PrismaTransactionClientService, txClient)
-              ),
-            (txClient, exit) =>
-              Exit.isSuccess(exit)
-                ? Effect.tryPromise({
-                    try: () => txClient.$commit(),
-                    catch: (error) => mapError(error, "$commit", "Prisma")
-                  })${releaseSpan("$commit", enableTelemetry)}
-                : Effect.tryPromise({
-                    try: () => txClient.$rollback(),
-                    catch: (error) => mapError(error, "$rollback", "Prisma")
-                  })${releaseSpan("$rollback", enableTelemetry)}
-          );
+          return yield* runInTransaction(client, effect, options);
         }),
       ${rawSqlOperations}
 

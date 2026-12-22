@@ -71,21 +71,17 @@ describe("renderService", () => {
     };
 
     it("names each span after the call it wraps", () => {
-      expect(releaseSpans(true)).toEqual(
-        Array.from({ length: 4 }, () => [
-          ["$commit", "$commit"],
-          ["$rollback", "$rollback"],
-        ]).flat(),
-      );
+      expect(releaseSpans(true)).toEqual([
+        ["$commit", "$commit"],
+        ["$rollback", "$rollback"],
+      ]);
     });
 
     it("emits no span without telemetry", () => {
-      expect(releaseSpans(false)).toEqual(
-        Array.from({ length: 4 }, () => [
-          ["$commit", undefined],
-          ["$rollback", undefined],
-        ]).flat(),
-      );
+      expect(releaseSpans(false)).toEqual([
+        ["$commit", undefined],
+        ["$rollback", undefined],
+      ]);
     });
   });
 });
