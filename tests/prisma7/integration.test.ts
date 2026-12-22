@@ -2258,6 +2258,24 @@ describe("Prisma 7 Effect Generator", () => {
       }).pipe(Effect.provide(MainLayer)),
     );
 
+    it.effect("should name the fields of a violated unique constraint", () =>
+      Effect.gen(function* () {
+        const prisma = yield* Prisma;
+        const data = { tenantId: 1, slug: `slug-${Date.now()}` };
+        const { id } = yield* prisma.membership.create({ data });
+        const error = yield* Effect.flip(prisma.membership.create({ data }));
+        yield* prisma.membership.delete({ where: { id } });
+
+        expect(error).toBeInstanceOf(PrismaUniqueConstraintError);
+        if (error instanceof PrismaUniqueConstraintError) {
+          // Prisma names: the column of tenantId is tenant_id
+          expect(error.fields).toStrictEqual(["tenantId", "slug"]);
+          expect(error.index).toBeUndefined();
+          expect(error.code).toBe("P2002");
+        }
+      }).pipe(Effect.provide(MainLayer)),
+    );
+
     it.effect(
       "should return PrismaRecordNotFoundError on OrThrow methods",
       () =>

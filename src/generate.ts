@@ -1,5 +1,6 @@
 import type { GeneratorConfig } from "@prisma/generator-helper";
 import { Effect, Option, Path, Schema } from "effect";
+import type { ConstraintIndex } from "./constraints.js";
 import {
   decodeGeneratorSettings,
   ErrorImport,
@@ -19,7 +20,10 @@ export interface GenerateInput {
   readonly schemaPath: string;
   readonly datasources?: ReadonlyArray<{ readonly provider: string }>;
   readonly dmmf: {
-    readonly datamodel: { readonly models: ReadonlyArray<Model> };
+    readonly datamodel: {
+      readonly models: ReadonlyArray<Model>;
+      readonly indexes: ReadonlyArray<ConstraintIndex>;
+    };
   };
 }
 
@@ -61,7 +65,7 @@ export const resolveErrorImport = (
 
 /** Everything the generator emits for a schema. Pure. */
 export const renderFiles = (
-  models: ReadonlyArray<Model>,
+  { models, indexes }: GenerateInput["dmmf"]["datamodel"],
   settings: GeneratorSettings,
   customError: Option.Option<ErrorImport>,
   provider: string | undefined,
@@ -72,6 +76,7 @@ export const renderFiles = (
       clientImportPath: settings.clientImportPath,
       customError,
       enableTelemetry: settings.enableTelemetry,
+      indexes,
       supportsManyAndReturn: Schema.is(ManyAndReturnProvider)(provider),
     }),
   }),
@@ -85,7 +90,7 @@ export const generate = Effect.fn("generate")(function* (
   const settings = yield* decodeGeneratorSettings(options.generator);
 
   const files = renderFiles(
-    options.dmmf.datamodel.models,
+    options.dmmf.datamodel,
     settings,
     resolveErrorImport(path, path.dirname(options.schemaPath), settings),
     options.datasources?.[0]?.provider,

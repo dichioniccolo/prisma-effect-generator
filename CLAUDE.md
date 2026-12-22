@@ -30,6 +30,8 @@ in each `tests/*/package.json`; bump them together. Effect v4 (`effect`, `@effec
   messages.
 - `src/output.ts`: the `OutputWriter` service, the only code that writes to
   disk. Generated files are written as rendered; nothing formats them.
+- `src/constraints.ts`: names of the unique constraints and renamed columns,
+  derived from the DMMF.
 - `src/templates.ts`: the pure templating. Strings in, strings out; data
   types like `Option` are fine, effects are not.
 - `tests/unit/`: unit tests, with an in-memory `FileSystem` and file
