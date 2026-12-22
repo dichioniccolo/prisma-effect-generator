@@ -2,14 +2,21 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended"],
   "rangeStrategy": "bump",
-  "automerge": true,
   "ignorePaths": ["**/node_modules/**"],
   "packageRules": [
     {
-      "description": "Effect v4 ships under the 'rc' dist-tag, not 'latest' (which still points at the v3 line), so Renovate would otherwise never see a v4 update. Grouping keeps effect and every @effect/* package on a single version in one PR, across the root package and each project under tests/ -- they must match or the generated code fails to typecheck. Switch followTag to 'latest' once v4 is stable.",
+      "description": "Only Effect is updated automatically. Remove this rule to cover every dependency.",
+      "matchPackageNames": ["*"],
+      "enabled": false
+    },
+    {
+      "description": "One PR moves effect and every @effect/* package together, in the root package and in each project under tests/: they must be on the same version or the generated code fails to typecheck. A release is proposed only once it has been on npm for a day, so a compromised one has time to be caught. Merging stays manual, and the assignee is what sends the notification.",
       "matchPackageNames": ["effect", "@effect/**"],
-      "followTag": "rc",
-      "groupName": "effect v4"
+      "enabled": true,
+      "groupName": "effect",
+      "minimumReleaseAge": "1 day",
+      "automerge": false,
+      "assignees": ["dichioniccolo"]
     }
   ]
 }
