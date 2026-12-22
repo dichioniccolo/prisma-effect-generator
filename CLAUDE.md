@@ -36,8 +36,8 @@ in each `tests/*/package.json`; bump them together. Effect v4 (`effect`,
 - `tests/unit/`: unit tests, with an in-memory `FileSystem` and file
   snapshots of the rendered service.
 - `tests/<suite>/`: integration projects, each with its own lockfile. They use
-  SQLite, except `tests/postgres/`, which starts a real Postgres server from
-  the `embedded-postgres` npm package; nothing has to be installed.
+  SQLite, except `postgres`, `mysql` and `sqlserver`, which start a real server
+  in Docker through `tests/support/databaseServer.ts`. Docker must be running.
 
 ## Invariants
 

@@ -1001,27 +1001,52 @@ const connectionErrorCodeByKind: ReadonlyMap<string, string> = new Map([
 // expired transaction
 const connectionErrorCodes: ReadonlySet<string> = new Set([...connectionErrorCodeByKind.values(), "P2024", "P2028"])
 
-// Postgres error codes for a connection the server refused or closed, for
-// example because it is restarting: class 08 and 57P01 to 57P05
-const postgresConnectionCode = /^(08|57P)/
-
 // The connection failure a driver adapter error describes, as a Prisma code.
-// Adapters keep the details in \`cause\`.
+// Adapters keep the details in \`cause\`, with the database's own error code
+// when they do not know the error.
 function adapterConnectionCode(error: unknown): string | undefined {
-  const cause = (error as { cause?: { kind?: unknown; code?: unknown } } | null | undefined)?.cause
-  if (typeof cause?.kind !== "string") return undefined
-  if (cause.kind === "postgres" && typeof cause.code === "string" && postgresConnectionCode.test(cause.code)) return "P1017"
-  return connectionErrorCodeByKind.get(cause.kind)
+  const cause = (error as { cause?: { kind?: unknown; code?: unknown; state?: unknown } } | null | undefined)?.cause
+  switch (cause?.kind) {
+    case "postgres":
+      // Class 08, and 57P01 to 57P05 for a server that is shutting down
+      return /^(08|57P)/.test(String(cause.code)) ? "P1017" : undefined
+    case "mysql":
+      // 45028 is the MariaDB driver's pool timeout, also when the server is down
+      if (cause.code === 45028) return "P2024"
+      return /^08/.test(String(cause.state)) ? "P1017" : undefined
+    case "mssql":
+      // 596 is a killed session, 6005 a server that is shutting down
+      return cause.code === 596 || cause.code === 6005 ? "P1017" : undefined
+    default:
+      return typeof cause?.kind === "string" ? connectionErrorCodeByKind.get(cause.kind) : undefined
+  }
 }
 
-// What the \`pg\` driver throws when a query reaches a connection that is already
-// closed, as in a transaction. The adapter does not wrap these errors.
-const closedConnectionMessages: ReadonlySet<string> = new Set([
+// The same for errors of the \`pg\` and \`mssql\` drivers that the adapters let
+// through, for example when a transaction reaches a closed connection. Most
+// carry no usable code, so they are told apart by message.
+function driverConnectionCode(error: unknown): string | undefined {
+  if (!(error instanceof Error)) return undefined
+  switch ((error as { code?: unknown }).code) {
+    case "ECONNRESET":
+    case "ECONNCLOSED":
+      return "P1017"
+    case "ESOCKET":
+      return "P1001"
+  }
+  if (error.message.includes("Failed to acquire a connection from the pool")) return "P2024"
+  return closedConnectionMessages.some((message) => error.message.endsWith(message)) ? "P1017" : undefined
+}
+
+const closedConnectionMessages: ReadonlyArray<string> = [
+  // pg
   "Client has encountered a connection error and is not queryable",
   "Client was closed and is not queryable",
   "Connection terminated",
   "Connection terminated unexpectedly",
-])
+  // mssql
+  "Requests can only be made in the LoggedIn state, not the Final state",
+]
 
 // The Prisma error to report if the database link failed, not the query
 function asConnectionError(error: unknown): PrismaNamespace.PrismaClientKnownRequestError | undefined {
@@ -1029,19 +1054,17 @@ function asConnectionError(error: unknown): PrismaNamespace.PrismaClientKnownReq
     if (connectionErrorCodes.has(error.code)) return error
     // Raw queries report every driver adapter error as P2010, and the others
     // report those Prisma has no code for as P2039. Both keep it in meta.
-    return (error.code === "P2010" || error.code === "P2039") &&
-      adapterConnectionCode(error.meta?.["driverAdapterError"]) !== undefined
-      ? error
-      : undefined
+    if (error.code === "P2010" || error.code === "P2039") {
+      return adapterConnectionCode(error.meta?.["driverAdapterError"]) !== undefined ? error : undefined
+    }
   }
-  if (error instanceof Error && closedConnectionMessages.has(error.message)) {
-    return new PrismaClientKnownRequestError(error.message, {
-      code: "P1017",
-      clientVersion: PrismaNamespace.prismaVersion.client,
-      meta: { driverAdapterError: error },
-    })
-  }
-  return undefined
+  const code = driverConnectionCode(error)
+  if (code === undefined) return undefined
+  return new PrismaClientKnownRequestError((error as Error).message, {
+    code,
+    clientVersion: PrismaNamespace.prismaVersion.client,
+    meta: { driverAdapterError: error },
+  })
 }
 
 // Prisma rethrows adapter errors from a transaction commit as they are. Turn

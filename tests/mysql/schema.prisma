@@ -1,0 +1,19 @@
+generator client {
+  provider = "prisma-client"
+  output   = "./generated/client"
+}
+
+generator effect {
+  provider         = "../../dist/index.js"
+  output           = "./generated/effect"
+  clientImportPath = "../client/client.js"
+}
+
+datasource db {
+  provider = "mysql"
+}
+
+model User {
+  id    Int    @id @default(autoincrement())
+  email String @unique
+}

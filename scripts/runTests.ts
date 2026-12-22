@@ -144,10 +144,23 @@ const suites: ReadonlyArray<Suite> = [
     ],
   },
   {
-    // Starts its own server and pushes the schema: see globalSetup.ts.
+    // Starts its own server in Docker and pushes the schema: see
+    // globalSetup.ts. The same goes for the next two.
     name: "postgres",
     dir: "tests/postgres",
     banner: "Running Postgres tests",
+    dbPush: false,
+  },
+  {
+    name: "mysql",
+    dir: "tests/mysql",
+    banner: "Running MySQL tests",
+    dbPush: false,
+  },
+  {
+    name: "sqlserver",
+    dir: "tests/sqlserver",
+    banner: "Running SQL Server tests",
     dbPush: false,
   },
 ];

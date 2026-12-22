@@ -1,10 +1,5 @@
 allowBuilds:
   '@prisma/engines': true
-  # Only recreate the symlinks between the bundled Postgres libraries.
-  '@embedded-postgres/darwin-arm64': true
-  '@embedded-postgres/darwin-x64': true
-  '@embedded-postgres/linux-arm64': true
-  '@embedded-postgres/linux-x64': true
   esbuild: true
   msgpackr-extract: true
   prisma: true
