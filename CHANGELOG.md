@@ -1,5 +1,37 @@
 # prisma-generator-effect
 
+## 2.3.0
+
+### Minor Changes
+
+- [#48](https://github.com/dichioniccolo/prisma-effect-generator/pull/48) [`de422eb`](https://github.com/dichioniccolo/prisma-effect-generator/commit/de422ebb01ac1658a400d39563760389f8311270) Thanks [@dichioniccolo](https://github.com/dichioniccolo)! - Generate the built-in errors with `Schema.TaggedError` instead of
+  `Data.TaggedError`, so they can be encoded and used as error schemas. In JSON,
+  `cause` keeps only `message`, `code` and `clientVersion`.
+  
+  Every error now has a `code`. `PrismaUniqueConstraintError` also has `fields`,
+  the Prisma fields of the violated constraint, and `index`, its database name
+  when the driver adapter reports it.
+  
+  Existing code keeps working: the constructors take the same arguments and still
+  do not validate them. Custom error modules are not affected.
+
+### Patch Changes
+
+- [#45](https://github.com/dichioniccolo/prisma-effect-generator/pull/45) [`1cc3410`](https://github.com/dichioniccolo/prisma-effect-generator/commit/1cc3410fc797c8e22113619383b97be127c8260e) Thanks [@dichioniccolo](https://github.com/dichioniccolo)! - Upgrade `effect` and `@effect/platform-node` to 4.2.1.
+
+- [#49](https://github.com/dichioniccolo/prisma-effect-generator/pull/49) [`a730365`](https://github.com/dichioniccolo/prisma-effect-generator/commit/a73036560cd82ad24ac460e344595621a52f5033) Thanks [@dichioniccolo](https://github.com/dichioniccolo)! - Map Prisma's transaction API error (P2028) to `PrismaConnectionError` instead
+  of a defect, so `Effect.catchTag` and `Effect.retry` see it. Prisma reports it
+  when a transaction exceeds `timeout`, cannot start within `maxWait`, or is used
+  after it closed. The error types of the operations do not change.
+
+- [#49](https://github.com/dichioniccolo/prisma-effect-generator/pull/49) [`bc0b89e`](https://github.com/dichioniccolo/prisma-effect-generator/commit/bc0b89e2127e5861d3e62e72c396d4b360670080) Thanks [@dichioniccolo](https://github.com/dichioniccolo)! - Generate the transaction logic once instead of repeating it in every
+  transaction method. The generated file is smaller; its behavior does not
+  change.
+
+- [#47](https://github.com/dichioniccolo/prisma-effect-generator/pull/47) [`8ede000`](https://github.com/dichioniccolo/prisma-effect-generator/commit/8ede00031daf5feaabc181f1723779b8c5c9b523) Thanks [@dichioniccolo](https://github.com/dichioniccolo)! - Name the span around a transaction commit `txClient.$commit`. Most transaction
+  methods reported it as `txClient.$rollback`. The commit and rollback spans are
+  also no longer emitted when `enableTelemetry` is `"false"`.
+
 ## 2.2.0
 
 ### Minor Changes
