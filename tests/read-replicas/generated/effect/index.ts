@@ -316,6 +316,16 @@ export class PrismaTransactionConflictError extends Data.TaggedError("PrismaTran
   model: string
 }> {}
 
+/**
+ * Prisma's transaction API error (P2028): the transaction outlived its
+ * `timeout`, could not start within `maxWait`, or was used after it closed.
+ */
+export class PrismaTransactionTimeoutError extends Data.TaggedError("PrismaTransactionTimeoutError")<{
+  cause: PrismaNamespace.PrismaClientKnownRequestError
+  operation: string
+  model: string
+}> {}
+
 export class PrismaValueTooLongError extends Data.TaggedError("PrismaValueTooLongError")<{
   cause: PrismaNamespace.PrismaClientKnownRequestError
   operation: string
@@ -362,6 +372,7 @@ export type PrismaCreateError =
   | PrismaRelatedRecordNotFoundError
   | PrismaValueOutOfRangeError
   | PrismaConnectionError
+  | PrismaTransactionTimeoutError
   | PrismaTransactionConflictError
 
 export type PrismaUpdateError =
@@ -375,6 +386,7 @@ export type PrismaUpdateError =
   | PrismaRelatedRecordNotFoundError
   | PrismaValueOutOfRangeError
   | PrismaConnectionError
+  | PrismaTransactionTimeoutError
   | PrismaRecordNotFoundError
   | PrismaTransactionConflictError
 
@@ -382,20 +394,24 @@ export type PrismaDeleteError =
   | PrismaForeignKeyConstraintError
   | PrismaRelationViolationError
   | PrismaConnectionError
+  | PrismaTransactionTimeoutError
   | PrismaRecordNotFoundError
   | PrismaTransactionConflictError
 
 export type PrismaFindOrThrowError =
   | PrismaConnectionError
+  | PrismaTransactionTimeoutError
   | PrismaRecordNotFoundError
 
 export type PrismaFindError =
   | PrismaConnectionError
+  | PrismaTransactionTimeoutError
 
 export type PrismaDeleteManyError =
   | PrismaForeignKeyConstraintError
   | PrismaRelationViolationError
   | PrismaConnectionError
+  | PrismaTransactionTimeoutError
   | PrismaTransactionConflictError
 
 export type PrismaUpdateManyError =
@@ -407,6 +423,7 @@ export type PrismaUpdateManyError =
   | PrismaMissingRequiredValueError
   | PrismaValueOutOfRangeError
   | PrismaConnectionError
+  | PrismaTransactionTimeoutError
   | PrismaTransactionConflictError
 
 export type PrismaError =
@@ -420,6 +437,7 @@ export type PrismaError =
   | PrismaRelatedRecordNotFoundError
   | PrismaValueOutOfRangeError
   | PrismaConnectionError
+  | PrismaTransactionTimeoutError
   | PrismaRecordNotFoundError
   | PrismaTransactionConflictError
 
@@ -429,6 +447,9 @@ const mapError = (cause: unknown, operation: string, model: string): PrismaError
   if (isPrismaClientKnownRequestError(error)) {
     if (isConnectionError(error)) {
       return new PrismaConnectionError({ cause: error, operation, model });
+    }
+    if (error.code === "P2028") {
+      return new PrismaTransactionTimeoutError({ cause: error, operation, model });
     }
     const knownError = error;
     switch (knownError.code) {
@@ -472,6 +493,9 @@ const mapCreateError = (error: unknown, operation: string, model: string): Prism
     if (isConnectionError(error)) {
       return new PrismaConnectionError({ cause: error, operation, model });
     }
+    if (error.code === "P2028") {
+      return new PrismaTransactionTimeoutError({ cause: error, operation, model });
+    }
     const knownError = error;
     switch (knownError.code) {
       case "P2000":
@@ -506,6 +530,9 @@ const mapUpdateError = (error: unknown, operation: string, model: string): Prism
   if (isPrismaClientKnownRequestError(error)) {
     if (isConnectionError(error)) {
       return new PrismaConnectionError({ cause: error, operation, model });
+    }
+    if (error.code === "P2028") {
+      return new PrismaTransactionTimeoutError({ cause: error, operation, model });
     }
     const knownError = error;
     switch (knownError.code) {
@@ -546,6 +573,9 @@ const mapDeleteError = (error: unknown, operation: string, model: string): Prism
     if (isConnectionError(error)) {
       return new PrismaConnectionError({ cause: error, operation, model });
     }
+    if (error.code === "P2028") {
+      return new PrismaTransactionTimeoutError({ cause: error, operation, model });
+    }
     const knownError = error;
     switch (knownError.code) {
       case "P2003":
@@ -567,6 +597,9 @@ const mapFindOrThrowError = (error: unknown, operation: string, model: string): 
     if (isConnectionError(error)) {
       return new PrismaConnectionError({ cause: error, operation, model });
     }
+    if (error.code === "P2028") {
+      return new PrismaTransactionTimeoutError({ cause: error, operation, model });
+    }
     const knownError = error;
     switch (knownError.code) {
       case "P2025":
@@ -578,8 +611,13 @@ const mapFindOrThrowError = (error: unknown, operation: string, model: string): 
 
 // Find
 const mapFindError = (error: unknown, operation: string, model: string): PrismaFindError => {
-  if (isPrismaClientKnownRequestError(error) && isConnectionError(error)) {
-    return new PrismaConnectionError({ cause: error, operation, model });
+  if (isPrismaClientKnownRequestError(error)) {
+    if (isConnectionError(error)) {
+      return new PrismaConnectionError({ cause: error, operation, model });
+    }
+    if (error.code === "P2028") {
+      return new PrismaTransactionTimeoutError({ cause: error, operation, model });
+    }
   }
   throw error;
 }
@@ -589,6 +627,9 @@ const mapDeleteManyError = (error: unknown, operation: string, model: string): P
   if (isPrismaClientKnownRequestError(error)) {
     if (isConnectionError(error)) {
       return new PrismaConnectionError({ cause: error, operation, model });
+    }
+    if (error.code === "P2028") {
+      return new PrismaTransactionTimeoutError({ cause: error, operation, model });
     }
     const knownError = error;
     switch (knownError.code) {
@@ -608,6 +649,9 @@ const mapUpdateManyError = (error: unknown, operation: string, model: string): P
   if (isPrismaClientKnownRequestError(error)) {
     if (isConnectionError(error)) {
       return new PrismaConnectionError({ cause: error, operation, model });
+    }
+    if (error.code === "P2028") {
+      return new PrismaTransactionTimeoutError({ cause: error, operation, model });
     }
     const knownError = error;
     switch (knownError.code) {
@@ -1040,11 +1084,11 @@ const makePrismaService = Effect.gen(function* () {
                 ? Effect.tryPromise({
                     try: () => txClient.$commit(),
                     catch: (error) => mapError(error, "$commit", "Prisma")
-                  }).pipe(Effect.withSpan("txClient.$rollback"))
+                  })
                 : Effect.tryPromise({
                     try: () => txClient.$rollback(),
                     catch: (error) => mapError(error, "$rollback", "Prisma")
-                  }).pipe(Effect.withSpan("txClient.$rollback"))
+                  })
           );
         }),
 
@@ -1094,11 +1138,11 @@ const makePrismaService = Effect.gen(function* () {
                 ? Effect.tryPromise({
                     try: () => txClient.$commit(),
                     catch: (error) => mapError(error, "$commit", "Prisma")
-                  }).pipe(Effect.withSpan("txClient.$rollback"))
+                  })
                 : Effect.tryPromise({
                     try: () => txClient.$rollback(),
                     catch: (error) => mapError(error, "$rollback", "Prisma")
-                  }).pipe(Effect.withSpan("txClient.$rollback"))
+                  })
           );
         }),
 
@@ -1142,11 +1186,11 @@ const makePrismaService = Effect.gen(function* () {
                 ? Effect.tryPromise({
                     try: () => txClient.$commit(),
                     catch: (error) => mapError(error, "$commit", "Prisma")
-                  }).pipe(Effect.withSpan("txClient.$rollback"))
+                  })
                 : Effect.tryPromise({
                     try: () => txClient.$rollback(),
                     catch: (error) => mapError(error, "$rollback", "Prisma")
-                  }).pipe(Effect.withSpan("txClient.$rollback"))
+                  })
           );
         }),
 
@@ -1190,11 +1234,11 @@ const makePrismaService = Effect.gen(function* () {
                 ? Effect.tryPromise({
                     try: () => txClient.$commit(),
                     catch: (error) => mapError(error, "$commit", "Prisma")
-                  }).pipe(Effect.withSpan("txClient.$rollback"))
+                  })
                 : Effect.tryPromise({
                     try: () => txClient.$rollback(),
                     catch: (error) => mapError(error, "$rollback", "Prisma")
-                  }).pipe(Effect.withSpan("txClient.$rollback"))
+                  })
           );
         }),
       
