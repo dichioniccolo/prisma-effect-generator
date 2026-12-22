@@ -1,0 +1,47 @@
+generator client {
+  provider = "prisma-client"
+  output   = "./generated/client"
+}
+
+generator effect {
+  provider         = "../../dist/index.js"
+  output           = "./generated/effect"
+  clientImportPath = "../client/client.js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model User {
+  id    Int     @id @default(autoincrement())
+  email String  @unique
+  nick  String? @unique(map: "nick_uq")
+  posts Post[]
+}
+
+model Post {
+  id       Int    @id @default(autoincrement())
+  title    String
+  authorId Int
+  author   User   @relation(fields: [authorId], references: [id])
+}
+
+// Renamed table and column, and a constraint over two fields
+model Membership {
+  id       Int    @id @default(autoincrement())
+  tenantId Int    @map("tenant_id")
+  userSlug String
+
+  @@unique([tenantId, userSlug])
+  @@map("memberships")
+}
+
+// The default constraint name is over the 63 bytes Postgres allows
+model Subscription {
+  id                             Int    @id @default(autoincrement())
+  externalBillingProviderName    String
+  externalBillingProviderAccount String
+
+  @@unique([externalBillingProviderName, externalBillingProviderAccount])
+}
