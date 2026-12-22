@@ -2,8 +2,9 @@ import { describe, expect, it } from "@effect/vitest";
 import { Option } from "effect";
 import { ErrorImport } from "../../src/options.js";
 import { renderService } from "../../src/templates.js";
+import { datamodel } from "./datamodel.js";
 
-const models = [{ name: "User" }, { name: "Post" }];
+const { models, indexes } = datamodel;
 
 // The rendered module is pure output of (models, options); these snapshots
 // pin it down so any change to the generated code shows up in review.
@@ -13,7 +14,7 @@ describe("renderService", () => {
       clientImportPath: "@prisma/client",
       customError: Option.none(),
       enableTelemetry: true,
-      supportsManyAndReturn: true,
+      indexes,      supportsManyAndReturn: true,
     });
 
     await expect(source).toMatchFileSnapshot(
@@ -28,7 +29,7 @@ describe("renderService", () => {
         new ErrorImport({ module: "../../errors.mjs", exportName: "E" }),
       ),
       enableTelemetry: false,
-      supportsManyAndReturn: true,
+      indexes,      supportsManyAndReturn: true,
     });
 
     await expect(source).toMatchFileSnapshot(
@@ -41,7 +42,7 @@ describe("renderService", () => {
       clientImportPath: "@prisma/client",
       customError: Option.none(),
       enableTelemetry: false,
-      supportsManyAndReturn: false,
+      indexes,      supportsManyAndReturn: false,
     });
 
     expect(source).not.toContain("AndReturn");
@@ -59,7 +60,7 @@ describe("renderService", () => {
         clientImportPath: "@prisma/client",
         customError,
         enableTelemetry,
-        supportsManyAndReturn: true,
+        indexes,        supportsManyAndReturn: true,
       });
       // Each release call paired with the span that follows it, if any.
       return [

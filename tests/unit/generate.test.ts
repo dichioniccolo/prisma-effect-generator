@@ -2,6 +2,7 @@ import { describe, expect, it } from "@effect/vitest";
 import { Effect, Layer, Path } from "effect";
 import { type GenerateInput, generate } from "../../src/generate.js";
 import { OutputWriter } from "../../src/output.js";
+import { datamodel } from "./datamodel.js";
 import { memoryFileSystem } from "./memoryFileSystem.js";
 
 const output = "/project/prisma/generated/effect";
@@ -16,7 +17,7 @@ const input = (
   },
   schemaPath: "/project/prisma/schema.prisma",
   datasources: [{ provider: "postgresql" }],
-  dmmf: { datamodel: { models: [{ name: "User" }, { name: "Post" }] } },
+  dmmf: { datamodel },
 });
 
 // The real OutputWriter over an in-memory FileSystem. Path.layer is the

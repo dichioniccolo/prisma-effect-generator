@@ -289,6 +289,31 @@ unclassified one. Check the code, or that kind for raw queries, before
 retrying. `PrismaClientInitializationError` and
 `PrismaClientUnknownRequestError` are still defects.
 
+Every error has `code`, `operation`, `model` and the original Prisma error in
+`cause`. `PrismaUniqueConstraintError` also tells which constraint failed:
+
+```typescript
+prisma.user.create({ data: { email } }).pipe(
+  Effect.catchTag("PrismaUniqueConstraintError", (error) =>
+    error.fields.includes("email")
+      ? Effect.fail(new EmailTaken({ email }))
+      : Effect.fail(error),
+  ),
+);
+```
+
+`fields` holds the field names from your Prisma schema. Some databases, such as
+Postgres and MySQL, report only the constraint name. It is then in `index`, and
+the generated code looks up its fields. `fields` is empty when the constraint
+cannot be matched to the schema: it was created outside Prisma, its name was
+shortened to fit the database limit, or it is a MySQL primary key.
+
+The errors are `Schema.TaggedError` classes, so they can be used as error
+schemas, for example in an RPC definition. In JSON, `cause` keeps only
+`message`, `code` and `clientVersion`. Prisma's `message` can contain file
+paths, source code and column names, so map these errors to your own before
+sending them to a public client.
+
 ### Custom Error Mapping
 
 If you want to use your own error type instead of the built-in tagged errors, you can configure `errorImportPath` in your schema:

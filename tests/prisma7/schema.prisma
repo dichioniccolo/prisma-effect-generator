@@ -28,3 +28,12 @@ model Post {
   authorId  Int
   author    User    @relation(fields: [authorId], references: [id])
 }
+
+model Membership {
+  id       Int    @id @default(autoincrement())
+  tenantId Int    @map("tenant_id")
+  slug     String
+
+  @@unique([tenantId, slug])
+  @@map("memberships")
+}
