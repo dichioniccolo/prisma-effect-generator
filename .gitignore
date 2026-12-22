@@ -13,6 +13,10 @@ tests/supports-many-and-return/generated
 tests/supports-many-and-return/node_modules
 tests/postgres/generated
 tests/postgres/node_modules
+tests/mysql/generated
+tests/mysql/node_modules
+tests/sqlserver/generated
+tests/sqlserver/node_modules
 
 # Effect reference checkout (scripts/setup-effect-ref.sh)
 .repos/*

@@ -192,11 +192,20 @@ describe("connection-level errors", () => {
     }),
   );
 
-  // The tests/postgres suite covers the same errors from a real server.
-  for (const code of ["08006", "57P01", "57P03"]) {
-    const cause = { kind: "postgres", code, severity: "FATAL", message: code };
+  // Codes only the database knows. The postgres, mysql and sqlserver suites get
+  // some of them from a real server.
+  const databaseCauses = [
+    { kind: "postgres", code: "08006", severity: "FATAL", message: "" },
+    { kind: "postgres", code: "57P01", severity: "FATAL", message: "" },
+    { kind: "postgres", code: "57P03", severity: "FATAL", message: "" },
+    { kind: "mysql", code: 1053, state: "08S01", message: "" },
+    { kind: "mssql", code: 596, message: "" },
+    { kind: "mssql", code: 6005, message: "" },
+  ];
+  for (const cause of databaseCauses) {
+    const { kind, code } = cause;
 
-    it.effect(`Postgres ${code} fails with PrismaConnectionError`, () =>
+    it.effect(`${kind} ${code} fails with PrismaConnectionError`, () =>
       Effect.gen(function* () {
         const prisma = yield* Prisma;
         expectConnectionError(
@@ -212,7 +221,7 @@ describe("connection-level errors", () => {
       }).pipe(Effect.provide(Prisma.layer({ adapter: brokenAdapter(cause) }))),
     );
 
-    it.effect(`Postgres ${code} at commit fails typed`, () =>
+    it.effect(`${kind} ${code} at commit fails typed`, () =>
       Effect.gen(function* () {
         const prisma = yield* Prisma;
         const exit = yield* Effect.exit(

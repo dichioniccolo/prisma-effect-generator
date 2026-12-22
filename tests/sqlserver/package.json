@@ -1,0 +1,22 @@
+{
+  "name": "sqlserver-tests",
+  "private": true,
+  "packageManager": "pnpm@12.23.0",
+  "type": "module",
+  "scripts": {
+    "generate": "prisma generate",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@effect/vitest": "^4.2.1",
+    "@prisma/adapter-mssql": "^7.10.1",
+    "@types/node": "^26.1.2",
+    "effect": "^4.2.1",
+    "prisma": "^7.10.1",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "@prisma/client": "^7.10.1"
+  }
+}

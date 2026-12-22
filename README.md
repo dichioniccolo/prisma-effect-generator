@@ -280,9 +280,10 @@ const program = Effect.gen(function* () {
 
 `PrismaConnectionError` covers a connection pool timeout (P2024) and the driver
 adapter errors for an unreachable server, a socket timeout, a closed
-connection and too many connections. A Postgres server that shuts down or
-restarts also closes its connections; Prisma reports that as P2039, or P2010
-for a raw query. It also covers P2036, which an adapter
+connection and too many connections. A server that shuts down, restarts
+or ends a session also closes its connections. For that, and for a full pool on
+MySQL, Prisma often has no specific code: it reports P2039, or P2010 for a raw
+query. It also covers P2036, which an adapter
 reports for any error it does not classify, so it is not always transient.
 Raw queries report every adapter error as P2010 and keep the adapter error in
 `error.cause.meta.driverAdapterError`; its `cause.kind` is `GenericJs` for an
