@@ -143,6 +143,13 @@ const suites: ReadonlyArray<Suite> = [
       "replica-lifecycle.db",
     ],
   },
+  {
+    // Starts its own server and pushes the schema: see globalSetup.ts.
+    name: "postgres",
+    dir: "tests/postgres",
+    banner: "Running Postgres tests",
+    dbPush: false,
+  },
 ];
 
 const suiteNames = suites.map((s) => s.name) as [string, ...Array<string>];

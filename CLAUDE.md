@@ -35,7 +35,9 @@ in each `tests/*/package.json`; bump them together. Effect v4 (`effect`,
   types like `Option` are fine, effects are not.
 - `tests/unit/`: unit tests, with an in-memory `FileSystem` and file
   snapshots of the rendered service.
-- `tests/<suite>/`: integration projects, each with its own lockfile.
+- `tests/<suite>/`: integration projects, each with its own lockfile. They use
+  SQLite, except `tests/postgres/`, which starts a real Postgres server from
+  the `embedded-postgres` npm package; nothing has to be installed.
 
 ## Invariants
 
