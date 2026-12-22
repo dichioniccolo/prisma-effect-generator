@@ -748,7 +748,6 @@ const errorClassNames = [
   "PrismaRelationViolationError",
   "PrismaRelatedRecordNotFoundError",
   "PrismaTransactionConflictError",
-  "PrismaTransactionTimeoutError",
   "PrismaValueTooLongError",
   "PrismaValueOutOfRangeError",
   "PrismaDbConstraintError",
@@ -764,9 +763,10 @@ const errorClassDocs: Partial<Record<ErrorClassName, string>> = {
  * A unique constraint or primary key was violated (P2002).
  */
 `,
-  PrismaTransactionTimeoutError: `/**
- * Prisma's transaction API error (P2028): the transaction outlived its
- * \`timeout\`, could not start within \`maxWait\`, or was used after it closed.
+  PrismaConnectionError: `/**
+ * The database link failed, or Prisma's transaction API did (P2028): the
+ * transaction outlived its \`timeout\`, could not start within \`maxWait\`, or
+ * was used after it closed. Check \`code\` to tell them apart.
  */
 `,
 };
@@ -782,7 +782,7 @@ const generateErrorClass = (name: ErrorClassName): string => {
   index: Schema.optionalKey(Schema.String),
 }`
       : "errorFields";
-  return `${errorClassDocs[name] ?? ""}export class ${name} extends Schema.TaggedError<${name}>()("${name}", ${fields}) {
+  return `${errorClassDocs[name] ?? ""}export class ${name} extends unchecked(Schema.TaggedError<${name}>()("${name}", ${fields})) {
   /** The Prisma error code, e.g. "P2002". */
   get code(): string {
     return this.cause.code
@@ -800,8 +800,8 @@ function generateErrorClasses(
   models: ReadonlyArray<Model>,
   indexes: ReadonlyArray<ConstraintIndex>,
 ): string {
-  return `// Accepts any value at runtime: building an error must never fail, not even
-// with the stand-in causes tests use. The type still asks for a Prisma error.
+  return `// Accepts any value at runtime, like the constructors below. The type still
+// asks for a Prisma error.
 // Encodes to JSON without \`meta\`, which can hold driver errors.
 const KnownRequestError = Schema.declare((_: unknown): _ is PrismaNamespace.PrismaClientKnownRequestError => true, {
   expected: "PrismaClientKnownRequestError",
@@ -825,6 +825,25 @@ const errorFields = {
   operation: Schema.String,
   model: Schema.String,
 }
+
+// Building an error must never fail, so the constructor keeps whatever it is
+// given instead of validating it. Decoding, which passes options, still does.
+const unchecked = <C extends new (...args: any[]) => object>(Base: C): C =>
+  class extends Base {
+    constructor(...args: any[]) {
+      if (args[1] !== undefined) {
+        super(...args)
+      } else {
+        const { cause, message, ...rest } = args[0] ?? {}
+        super({ cause, operation: "", model: "" })
+        Object.assign(this, rest)
+        // Like any Error, keep the message out of the enumerable properties
+        if (message !== undefined) {
+          Object.defineProperty(this, "message", { value: message, configurable: true, writable: true })
+        }
+      }
+    }
+  }
 
 // Fields of each unique constraint and primary key, by database name. Some
 // databases report a violation only by that name.
@@ -978,8 +997,9 @@ const connectionErrorCodeByKind: ReadonlyMap<string, string> = new Map([
   ["GenericJs", "P2036"],
   ["TooManyConnections", "P2037"],
 ])
-// P2024 is a connection pool timeout
-const connectionErrorCodes: ReadonlySet<string> = new Set([...connectionErrorCodeByKind.values(), "P2024"])
+// P2024 is a connection pool timeout, P2028 a transaction API error such as an
+// expired transaction
+const connectionErrorCodes: ReadonlySet<string> = new Set([...connectionErrorCodeByKind.values(), "P2024", "P2028"])
 
 // The kind of a driver adapter error, which keeps it in \`cause.kind\`
 function adapterErrorKind(error: unknown): string | undefined {
@@ -1026,7 +1046,6 @@ export type PrismaCreateError =
   | PrismaRelatedRecordNotFoundError
   | PrismaValueOutOfRangeError
   | PrismaConnectionError
-  | PrismaTransactionTimeoutError
   | PrismaTransactionConflictError
 
 export type PrismaUpdateError =
@@ -1040,7 +1059,6 @@ export type PrismaUpdateError =
   | PrismaRelatedRecordNotFoundError
   | PrismaValueOutOfRangeError
   | PrismaConnectionError
-  | PrismaTransactionTimeoutError
   | PrismaRecordNotFoundError
   | PrismaTransactionConflictError
 
@@ -1048,24 +1066,20 @@ export type PrismaDeleteError =
   | PrismaForeignKeyConstraintError
   | PrismaRelationViolationError
   | PrismaConnectionError
-  | PrismaTransactionTimeoutError
   | PrismaRecordNotFoundError
   | PrismaTransactionConflictError
 
 export type PrismaFindOrThrowError =
   | PrismaConnectionError
-  | PrismaTransactionTimeoutError
   | PrismaRecordNotFoundError
 
 export type PrismaFindError =
   | PrismaConnectionError
-  | PrismaTransactionTimeoutError
 
 export type PrismaDeleteManyError =
   | PrismaForeignKeyConstraintError
   | PrismaRelationViolationError
   | PrismaConnectionError
-  | PrismaTransactionTimeoutError
   | PrismaTransactionConflictError
 
 export type PrismaUpdateManyError =
@@ -1077,7 +1091,6 @@ export type PrismaUpdateManyError =
   | PrismaMissingRequiredValueError
   | PrismaValueOutOfRangeError
   | PrismaConnectionError
-  | PrismaTransactionTimeoutError
   | PrismaTransactionConflictError
 
 export type PrismaError =
@@ -1091,7 +1104,6 @@ export type PrismaError =
   | PrismaRelatedRecordNotFoundError
   | PrismaValueOutOfRangeError
   | PrismaConnectionError
-  | PrismaTransactionTimeoutError
   | PrismaRecordNotFoundError
   | PrismaTransactionConflictError
 
@@ -1101,9 +1113,6 @@ const mapError = (cause: unknown, operation: string, model: string): PrismaError
   if (isPrismaClientKnownRequestError(error)) {
     if (isConnectionError(error)) {
       return new PrismaConnectionError({ cause: error, operation, model });
-    }
-    if (error.code === "P2028") {
-      return new PrismaTransactionTimeoutError({ cause: error, operation, model });
     }
     const knownError = error;
     switch (knownError.code) {
@@ -1147,9 +1156,6 @@ const mapCreateError = (error: unknown, operation: string, model: string): Prism
     if (isConnectionError(error)) {
       return new PrismaConnectionError({ cause: error, operation, model });
     }
-    if (error.code === "P2028") {
-      return new PrismaTransactionTimeoutError({ cause: error, operation, model });
-    }
     const knownError = error;
     switch (knownError.code) {
       case "P2000":
@@ -1184,9 +1190,6 @@ const mapUpdateError = (error: unknown, operation: string, model: string): Prism
   if (isPrismaClientKnownRequestError(error)) {
     if (isConnectionError(error)) {
       return new PrismaConnectionError({ cause: error, operation, model });
-    }
-    if (error.code === "P2028") {
-      return new PrismaTransactionTimeoutError({ cause: error, operation, model });
     }
     const knownError = error;
     switch (knownError.code) {
@@ -1227,9 +1230,6 @@ const mapDeleteError = (error: unknown, operation: string, model: string): Prism
     if (isConnectionError(error)) {
       return new PrismaConnectionError({ cause: error, operation, model });
     }
-    if (error.code === "P2028") {
-      return new PrismaTransactionTimeoutError({ cause: error, operation, model });
-    }
     const knownError = error;
     switch (knownError.code) {
       case "P2003":
@@ -1251,9 +1251,6 @@ const mapFindOrThrowError = (error: unknown, operation: string, model: string): 
     if (isConnectionError(error)) {
       return new PrismaConnectionError({ cause: error, operation, model });
     }
-    if (error.code === "P2028") {
-      return new PrismaTransactionTimeoutError({ cause: error, operation, model });
-    }
     const knownError = error;
     switch (knownError.code) {
       case "P2025":
@@ -1269,9 +1266,6 @@ const mapFindError = (error: unknown, operation: string, model: string): PrismaF
     if (isConnectionError(error)) {
       return new PrismaConnectionError({ cause: error, operation, model });
     }
-    if (error.code === "P2028") {
-      return new PrismaTransactionTimeoutError({ cause: error, operation, model });
-    }
   }
   throw error;
 }
@@ -1281,9 +1275,6 @@ const mapDeleteManyError = (error: unknown, operation: string, model: string): P
   if (isPrismaClientKnownRequestError(error)) {
     if (isConnectionError(error)) {
       return new PrismaConnectionError({ cause: error, operation, model });
-    }
-    if (error.code === "P2028") {
-      return new PrismaTransactionTimeoutError({ cause: error, operation, model });
     }
     const knownError = error;
     switch (knownError.code) {
@@ -1303,9 +1294,6 @@ const mapUpdateManyError = (error: unknown, operation: string, model: string): P
   if (isPrismaClientKnownRequestError(error)) {
     if (isConnectionError(error)) {
       return new PrismaConnectionError({ cause: error, operation, model });
-    }
-    if (error.code === "P2028") {
-      return new PrismaTransactionTimeoutError({ cause: error, operation, model });
     }
     const knownError = error;
     switch (knownError.code) {

@@ -275,9 +275,8 @@ const program = Effect.gen(function* () {
 | `PrismaRelationViolationError` | P2014 | Relation constraint violation |
 | `PrismaRelatedRecordNotFoundError` | P2015, P2018 | Related record not found |
 | `PrismaValueOutOfRangeError` | P2020 | Value out of range |
-| `PrismaConnectionError` | P1001, P1008, P1017, P2024, P2036, P2037 | Database link failed |
+| `PrismaConnectionError` | P1001, P1008, P1017, P2024, P2028, P2036, P2037 | Database link failed, or transaction timed out |
 | `PrismaTransactionConflictError` | P2034 | Transaction conflict (retry) |
-| `PrismaTransactionTimeoutError` | P2028 | Transaction exceeded `timeout` or `maxWait`, or was used after it closed |
 
 `PrismaConnectionError` covers a connection pool timeout (P2024) and the driver
 adapter errors for an unreachable server, a socket timeout, a closed
@@ -286,7 +285,9 @@ reports for any error it does not classify, so it is not always transient.
 Raw queries report every adapter error as P2010 and keep the adapter error in
 `error.cause.meta.driverAdapterError`; its `cause.kind` is `GenericJs` for an
 unclassified one. Check the code, or that kind for raw queries, before
-retrying. `PrismaClientInitializationError` and
+retrying. P2028 is a transaction that exceeded `timeout`, could not start within
+`maxWait`, or was used after it closed: retry the whole transaction, not the
+query that failed. `PrismaClientInitializationError` and
 `PrismaClientUnknownRequestError` are still defects.
 
 Every error has `code`, `operation`, `model` and the original Prisma error in

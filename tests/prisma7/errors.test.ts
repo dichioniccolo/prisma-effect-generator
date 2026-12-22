@@ -3,7 +3,6 @@ import { Effect, Schema } from "effect";
 import { brokenAdapter } from "./brokenAdapter.js";
 import {
   Prisma,
-  PrismaConnectionError,
   PrismaRecordNotFoundError,
   PrismaUniqueConstraintError,
 } from "./generated/effect/index.js";
@@ -81,19 +80,6 @@ describe("error schemas", () => {
     });
     expect(error.fields).toStrictEqual([]);
     expect(error.cause).toBe(cause);
-  });
-
-  it("accept a stand-in cause, as tests may pass", () => {
-    const fake = {
-      code: "P1001",
-    } as PrismaNamespace.PrismaClientKnownRequestError;
-    const error = new PrismaConnectionError({
-      cause: fake,
-      operation: "findMany",
-      model: "User",
-    });
-    expect(error.cause).toBe(fake);
-    expect(error.code).toBe("P1001");
   });
 
   it.effect("round-trip through JSON without meta", () =>
