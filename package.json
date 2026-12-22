@@ -1,6 +1,6 @@
 {
   "name": "prisma-generator-effect",
-  "version": "2.1.2",
+  "version": "2.2.0",
   "description": "Prisma generator for Effect",
   "main": "dist/index.js",
   "bin": {
@@ -32,20 +32,21 @@
   ],
   "author": "Niccolo' Di Chio",
   "license": "MIT",
+  "packageManager": "pnpm@12.23.0",
   "dependencies": {
     "@effect/platform-node": "4.2.1",
-    "@prisma/generator-helper": "^7.9.1",
+    "@prisma/generator-helper": "^7.10.1",
     "effect": "4.2.1"
   },
   "devDependencies": {
-    "@changesets/changelog-github": "^1.0.0",
-    "@changesets/cli": "^3.0.1",
+    "@changesets/changelog-github": "^1.0.1",
+    "@changesets/cli": "^3.0.3",
     "@effect/vitest": "4.2.1",
-    "@prisma/client": "^7.9.1",
-    "@types/node": "^26.1.2",
-    "prisma": "^7.9.1",
-    "tsx": "^4.23.11",
+    "@prisma/client": "^7.10.1",
+    "@types/node": "^26.6.11",
+    "prisma": "^7.10.1",
+    "tsx": "^4.23.15",
     "typescript": "^7.0.2",
-    "vitest": "^5.0.1"
+    "vitest": "^5.1.2"
   }
 }

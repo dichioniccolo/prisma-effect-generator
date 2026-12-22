@@ -2,19 +2,20 @@
   "name": "import-extension-test",
   "version": "1.0.0",
   "private": true,
+  "packageManager": "pnpm@12.23.0",
   "scripts": {
     "test": "vitest run"
   },
   "dependencies": {
     "@libsql/client": "^0.17.4",
-    "@prisma/adapter-libsql": "^7.9.1",
-    "@prisma/client": "^7.9.1",
+    "@prisma/adapter-libsql": "^7.10.1",
+    "@prisma/client": "^7.10.1",
     "effect": "^4.2.1",
-    "prisma": "^7.9.1"
+    "prisma": "^7.10.1"
   },
   "devDependencies": {
     "@effect/vitest": "^4.2.1",
     "typescript": "^7.0.2",
-    "vitest": "^5.0.1"
+    "vitest": "^5.1.2"
   }
 }
