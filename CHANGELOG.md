@@ -1,5 +1,11 @@
 # prisma-generator-effect
 
+## 2.3.2
+
+### Patch Changes
+
+- [#55](https://github.com/dichioniccolo/prisma-effect-generator/pull/55) [`833b00d`](https://github.com/dichioniccolo/prisma-effect-generator/commit/833b00de74f77eae83fa513deb3f1a406e34314b) Thanks [@dichioniccolo](https://github.com/dichioniccolo)! - Update `effect` and `@effect/platform-node` to 4.2.3. The generated code does not change.
+
 ## 2.3.1
 
 ### Patch Changes
