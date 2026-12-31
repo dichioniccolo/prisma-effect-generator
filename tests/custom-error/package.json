@@ -1,19 +1,19 @@
 {
   "name": "custom-error-tests",
   "private": true,
-  "packageManager": "pnpm@12.23.0",
+  "packageManager": "pnpm@12.31.0",
   "type": "module",
   "scripts": {
     "generate": "prisma generate",
     "test": "vitest run"
   },
   "devDependencies": {
-    "@effect/vitest": "4.2.1",
-    "@libsql/client": "^0.17.4",
+    "@effect/vitest": "4.2.3",
+    "@libsql/client": "^0.18.0",
     "@prisma/adapter-libsql": "^7.10.1",
-    "effect": "4.2.1",
+    "effect": "4.2.3",
     "prisma": "^7.10.1",
-    "typescript": "^7.0.2",
+    "typescript": "^7.1.2",
     "vitest": "^5.1.2"
   },
   "dependencies": {
